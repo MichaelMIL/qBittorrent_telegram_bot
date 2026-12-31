@@ -3,7 +3,7 @@
 import requests
 from urllib.parse import urlparse
 
-from . import config
+from . import config, config_store
 from .config import HEBITS_URL
 from .utils import episode_key, normalize_resolution
 
@@ -43,16 +43,8 @@ def hebits_whoami(cookie: str) -> str | None:
 
 
 def save_hebits_cookie(cookie: str) -> None:
-    """Persist the cookie to .env and use it for this running process."""
-    config.HEBITS_COOKIE = cookie
-    env_path = config.BASE_DIR / ".env"
-    lines = []
-    if env_path.exists():
-        with open(env_path) as f:
-            lines = [l.rstrip("\n") for l in f if not l.startswith("HEBITS_COOKIE=")]
-    lines.append(f"HEBITS_COOKIE={cookie}")
-    with open(env_path, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    """Save the cookie with the web app's other settings; applies right away."""
+    config_store.update({"HEBITS_COOKIE": cookie})
 
 
 def hebits_request(path: str, params: dict) -> requests.Response:

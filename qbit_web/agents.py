@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-from qbit_bot import config
+from qbit_bot import config, config_store
 from qbit_bot.jobs import notify
 from qbit_bot.storage import load_agents, save_agent_report, set_agent_alerts
 
@@ -47,6 +47,22 @@ def agents_view() -> list[dict]:
             }
         )
     return out
+
+
+def agent_config() -> dict:
+    """The agent settings that are set on this side (saved, or in the server's
+    environment). The rest is left out, for the agent's own .env to decide."""
+    found = config_store.lookup_many(config_store.AGENT_KEYS)
+    return {key: value for key, (value, source) in found.items() if source != config_store.DEFAULT}
+
+
+def keys_set_on_agents() -> set[str] | None:
+    """The agent settings that some agent's own .env has a value for; it counts
+    where agent_config() has none. None if no agent says (none has reported,
+    or they are too old to)."""
+    lists = [(entry.get("report") or {}).get("local_settings") for entry in load_agents().values()]
+    lists = [x for x in lists if isinstance(x, list)]
+    return {key for x in lists for key in x if isinstance(key, str)} if lists else None
 
 
 def evaluate(name: str, report: dict) -> dict[str, str]:

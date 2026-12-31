@@ -9,15 +9,16 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from qbit_bot import config, storage
+from qbit_bot import config, config_store, storage
 from qbit_bot.jobs import completion_notifier, favorites_episode_checker, qbit_cache_refresher
 
-from . import agents, covers
-from .api import install_error_handlers, public, router
+from . import agents, config_api, covers
+from .api import LoginThrottle, install_error_handlers, public, router
+from .origins import OriginGuard
+from .ports import port_problem
 
 log = logging.getLogger("qbit-web")
 
@@ -40,12 +41,12 @@ def create_app(run_jobs: bool) -> FastAPI:
             t.cancel()
 
     app = FastAPI(title="qBittorrent web", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
-    app.add_middleware(  # lets `flutter run -d chrome` (another origin) talk to the API
-        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
-    )
+    app.state.login_throttle = LoginThrottle()
+    app.add_middleware(OriginGuard)
     install_error_handlers(app)
     app.include_router(public)
     app.include_router(router)
+    app.include_router(config_api.router)
 
     if (config.WEB_BUILD_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=str(config.WEB_BUILD_DIR), html=True), name="web")
@@ -91,8 +92,20 @@ def _warn_if_open() -> None:
     if not config.ADMIN_PASSWORD and config.WEB_HOST not in ("127.0.0.1", "localhost"):
         log.warning(
             "ADMIN_PASSWORD is empty — anyone on your network can control qBittorrent "
-            "through the web app. Set ADMIN_PASSWORD (and USER_PASSWORD) in .env."
+            "through the web app. Set ADMIN_PASSWORD (and USER_PASSWORD) in Settings or .env."
         )
+
+
+def ensure_port_free() -> None:
+    """Exit with one clear line if the web server won't be able to listen;
+    uvicorn would only find out inside the running event loop."""
+    host, port = config.WEB_HOST, config.WEB_PORT
+    problem = port_problem(host, port)
+    if problem is None:
+        return
+    if problem.endswith("in use"):
+        raise SystemExit(f"{problem} — is another copy of the bot running?")
+    raise SystemExit(f"{problem} — check WEB_HOST and WEB_PORT in .env or {config_store.CONFIG_PATH}.")
 
 
 def make_server(telegram_app=None) -> uvicorn.Server:
@@ -108,6 +121,7 @@ def make_server(telegram_app=None) -> uvicorn.Server:
             host=config.WEB_HOST,
             port=config.WEB_PORT,
             log_level="warning",
+            access_log=False,
         )
     )
     # uvicorn wants to own SIGINT/SIGTERM; python-telegram-bot already does
@@ -122,10 +136,12 @@ async def serve_in_loop() -> None:
 
 
 def main() -> None:
+    ensure_port_free()
     _warn_if_open()
     uvicorn.run(
         create_app(run_jobs=True),
         host=config.WEB_HOST,
         port=config.WEB_PORT,
         log_level="info",
+        access_log=False,  # cover URLs contain the login token
     )

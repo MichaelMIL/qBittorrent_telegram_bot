@@ -110,6 +110,395 @@ class FakeServer {
   /// 'q/cat/page' of each search request.
   final List<String> searches = [];
 
+  // ---- /api/config -------------------------------------------------------
+  /// False for a server from before the endpoint (404).
+  bool configSupported = true;
+
+  /// What was saved from the app, by key; the rest comes from [configEnv].
+  final Map<String, Object?> configSaved = {'QBIT_PASSWORD': 'hunter2'};
+  final Map<String, Object?> configEnv = {
+    'QBIT_HOST': 'localhost',
+    'HEBITS_COOKIE': 'uid=1; pass=2',
+    'BOT_TOKEN': '1:abc',
+    'ALLOWED_USER_IDS': ['111', '222'],
+    'ADMIN_PASSWORD': 'secret',
+  };
+  bool restartPending = false;
+
+  /// False for a server whose status says nothing about a restart.
+  bool statusHasRestart = true;
+
+  /// Answer of the connection test.
+  bool configTestOk = true;
+
+  /// Whether changing a password hands out new tokens for this session.
+  bool configSession = false;
+
+  /// The bearer token stops working (a changed admin password).
+  bool sessionDropped = false;
+
+  /// False for a server whose config says nothing about `locked_open`, what a
+  /// reset leads to, or which values wait for a restart.
+  bool configModern = true;
+
+  /// No admin or settings password: nobody has to log in, and only the
+  /// passwords can be changed.
+  bool lockedOpen = false;
+
+  /// The nas_agent keys the agent's own .env has a value for; null when no
+  /// agent says.
+  Set<String>? agentSet;
+
+  /// Answers with an error, by 'METHOD /path', before anything else is looked
+  /// at: the status and the body.
+  final Map<String, (int, Map<String, Object>)> refusals = {};
+
+  /// Values saved since the last restart that need one.
+  final Set<String> restartKeys = {};
+
+  static const _accessKeys = {
+    'ADMIN_PASSWORD',
+    'USER_PASSWORD',
+    'SETTINGS_PASSWORD',
+  };
+  static const needPassword =
+      'Set an admin password first — without one, anyone on your network '
+      'could change these.';
+  static const needAddress =
+      'Open the app by its IP address, like http://192.168.1.5:8765. Other '
+      'names only work once an admin password is set.';
+  static const tooManyTries =
+      'Too many wrong passwords. Try again in a few seconds.';
+  static const badCookie =
+      "HeBits doesn't recognize that session, or can't be reached. Copy the "
+      'whole Cookie header while logged in.';
+  static const badHost =
+      'Must be an IP address of this machine, 0.0.0.0 or localhost.';
+  static const badNasReset =
+      'Enter the NAS password. Going back to the one in .env needs the agent '
+      'token from there too.';
+
+  /// Extra groups, for schemas from the future.
+  final List<Map<String, dynamic>> extraConfigGroups = [];
+
+  static Map<String, dynamic> configField(
+    String key,
+    String label,
+    String type, {
+    Object? def,
+    Map<String, dynamic> more = const {},
+  }) => {
+    'key': key,
+    'label': label,
+    'help': '',
+    'type': type,
+    'restart': false,
+    if (type != 'secret') 'default': def,
+    ...more,
+  };
+
+  List<Map<String, dynamic>> get configSchema => [
+    {
+      'id': 'qbittorrent',
+      'title': 'qBittorrent',
+      'description': 'Connection to the qBittorrent Web UI.',
+      'test': true,
+      'fields': [
+        configField(
+          'QBIT_HOST',
+          'Host',
+          'text',
+          def: 'localhost',
+          more: {'help': 'Hostname or IP of the qBittorrent Web UI.'},
+        ),
+        configField(
+          'QBIT_PORT',
+          'Port',
+          'int',
+          def: 8080,
+          more: {'min': 1, 'max': 65535},
+        ),
+        configField('QBIT_USERNAME', 'Username', 'text', def: 'admin'),
+        configField('QBIT_PASSWORD', 'Password', 'secret'),
+      ],
+    },
+    {
+      'id': 'hebits',
+      'title': 'HeBits',
+      'description': 'Session used to search and download from HeBits.',
+      'test': true,
+      'fields': [
+        configField(
+          'HEBITS_COOKIE',
+          'Session cookie',
+          'secret',
+          more: {'help': 'The whole Cookie request header.'},
+        ),
+      ],
+    },
+    {
+      'id': 'plex',
+      'title': 'Plex',
+      'description': 'Server used for library scans.',
+      'test': true,
+      'fields': [
+        configField(
+          'PLEX_URL',
+          'Address',
+          'text',
+          def: 'http://localhost:32400',
+        ),
+        configField('PLEX_TOKEN', 'Token', 'secret'),
+      ],
+    },
+    {
+      'id': 'telegram',
+      'title': 'Telegram bot',
+      'description': 'The bot and who may use it.',
+      'test': false,
+      'fields': [
+        configField(
+          'BOT_TOKEN',
+          'Bot token',
+          'secret',
+          more: {
+            'restart': true,
+          },
+        ),
+        configField(
+          'ALLOWED_USER_IDS',
+          'Allowed user IDs',
+          'list',
+          def: <String>[],
+          more: {'placeholder': '123456789'},
+        ),
+      ],
+    },
+    {
+      'id': 'web',
+      'title': 'Web app',
+      'description': 'Where this web app is served.',
+      'test': false,
+      'fields': [
+        configField(
+          'WEB_ENABLED',
+          'Serve the web app',
+          'bool',
+          def: true,
+          more: {'restart': true},
+        ),
+        configField(
+          'WEB_HOST',
+          'Listen address',
+          'text',
+          def: '0.0.0.0',
+          more: {'restart': true},
+        ),
+        configField(
+          'WEB_PORT',
+          'Port',
+          'int',
+          def: 8765,
+          more: {'min': 1, 'max': 65535, 'restart': true},
+        ),
+      ],
+    },
+    {
+      'id': 'access',
+      'title': 'Passwords',
+      'description': 'Logins for this web app.',
+      'test': false,
+      'fields': [
+        configField('ADMIN_PASSWORD', 'Admin password', 'secret'),
+        configField('USER_PASSWORD', 'User password', 'secret'),
+        configField('SETTINGS_PASSWORD', 'Settings password', 'secret'),
+      ],
+    },
+    {
+      'id': 'cache',
+      'title': 'Poster cache',
+      'description': 'Posters kept on this machine.',
+      'test': false,
+      'fields': [
+        configField(
+          'CACHE_CLEAR_HOURS',
+          'Clear every',
+          'float',
+          def: 168.0,
+          more: {'min': 0, 'max': 8760, 'unit': 'h'},
+        ),
+        configField(
+          'CACHE_JPEG_QUALITY',
+          'JPEG quality',
+          'choice',
+          def: 82,
+          more: {
+            'choices': [
+              {'value': 60, 'label': 'Small files'},
+              {'value': 82, 'label': 'Balanced'},
+              {'value': 95, 'label': 'Best looking'},
+            ],
+          },
+        ),
+      ],
+    },
+    {
+      'id': 'nas',
+      'title': 'NAS page and alerts',
+      'description': 'What the NAS page shows and when it alerts.',
+      'test': false,
+      'fields': [
+        configField('AGENT_TOKEN', 'Agent token', 'secret'),
+        configField(
+          'NAS_USAGE_ALERT_PERCENT',
+          'Volume usage alert',
+          'int',
+          def: 90,
+          more: {
+            'min': 1,
+            'max': 100,
+            'unit': '%',
+            'help': 'Alert when a volume is this full.',
+          },
+        ),
+      ],
+    },
+    {
+      'id': 'nas_agent',
+      'title': 'NAS connection',
+      'description': 'How the agent next to the NAS reaches it.',
+      'test': false,
+      'fields': [
+        configField(
+          'QNAP_HOST',
+          'NAS address',
+          'text',
+          def: '',
+          more: {'placeholder': '192.168.1.30'},
+        ),
+        configField('QNAP_SSL', 'Verify HTTPS certificate', 'bool', def: false),
+        configField('QNAP_PASSWORD', 'Password', 'secret'),
+      ],
+    },
+    ...extraConfigGroups,
+  ];
+
+  Map<String, dynamic> get configJson => {
+    'restart_pending': restartPending,
+    if (configModern) 'locked_open': lockedOpen,
+    'groups': [
+      for (final group in configSchema)
+        {
+          ...group,
+          'fields': [
+            for (final f in group['fields'] as List<Map<String, dynamic>>)
+              _withValue(f),
+          ],
+        },
+    ],
+  };
+
+  Map<String, dynamic> _withValue(Map<String, dynamic> field) {
+    final key = field['key'] as String;
+    final saved = configSaved.containsKey(key);
+    final env = configEnv.containsKey(key);
+    final value = saved
+        ? configSaved[key]
+        : env
+        ? configEnv[key]
+        : field['default'];
+    return {
+      'value': field['type'] == 'secret' ? null : value,
+      if (field['type'] == 'secret') 'is_set': '${value ?? ''}'.isNotEmpty,
+      'source': saved
+          ? 'saved'
+          : env
+          ? 'env'
+          : 'default',
+      if (configModern && key.startsWith('QNAP_'))
+        'set_on_agent': agentSet?.contains(key),
+      if (configModern) ...{
+        'reset_source': env ? 'env' : 'default',
+        if (field['type'] == 'secret')
+          'reset_is_set': '${configEnv[key] ?? ''}'.isNotEmpty
+        else
+          'reset_value': env ? configEnv[key] : field['default'],
+        'restart_pending': restartPending && restartKeys.contains(key),
+      },
+      ...field,
+    };
+  }
+
+  /// Like the real one: whoever has the agent token gets the NAS password, so
+  /// the token only moves for someone who types that password.
+  String? _nasPasswordExposed(Map<String, dynamic> values) {
+    Object? before(String key) => configSaved[key] ?? configEnv[key];
+    // the value of [key] if [values] were saved
+    Object? after(String key) =>
+        !values.containsKey(key) ? before(key) : values[key] ?? configEnv[key];
+    if ('${after('QNAP_PASSWORD') ?? ''}'.isEmpty ||
+        values['QNAP_PASSWORD'] != null) {
+      return null;
+    }
+    final tokenSaved = values.containsKey('AGENT_TOKEN')
+        ? values['AGENT_TOKEN'] != null
+        : configSaved.containsKey('AGENT_TOKEN');
+    if (values.containsKey('QNAP_PASSWORD') && !tokenSaved) return null;
+    return [
+      'AGENT_TOKEN',
+      'QNAP_PASSWORD',
+    ].where((k) => '${after(k) ?? ''}' != '${before(k) ?? ''}').firstOrNull;
+  }
+
+  /// All or nothing, like the real one.
+  Map<String, String> _saveConfig(Map<String, dynamic> values) {
+    final fields = {
+      for (final g in configSchema)
+        for (final f in g['fields'] as List<Map<String, dynamic>>)
+          f['key'] as String: f,
+    };
+    final errors = <String, String>{};
+    for (final MapEntry(:key, :value) in values.entries) {
+      final f = fields[key];
+      if (f == null) {
+        errors[key] = 'Unknown setting.';
+      } else if (value is num && f['max'] is num) {
+        if (value < (f['min'] as num) || value > (f['max'] as num)) {
+          errors[key] = 'Must be between ${f['min']} and ${f['max']}.';
+        }
+      } else if (key == 'HEBITS_COOKIE' && value == 'stale') {
+        errors[key] = badCookie;
+      } else if (key == 'WEB_HOST' && value == 'nas.local') {
+        errors[key] = badHost;
+      } else if (key == 'AGENT_TOKEN' && '$value'.contains(' ')) {
+        errors[key] = 'Must not contain spaces.';
+      } else if (f['type'] == 'text' && value is String) {
+        if (value.isEmpty || value.contains(' ')) {
+          errors[key] = 'Must be a hostname or IP address.';
+        }
+      }
+    }
+    if (_nasPasswordExposed(values) case final key?
+        when !errors.containsKey(key)) {
+      errors[key] = key == 'AGENT_TOKEN'
+          ? 'Enter the NAS password again when changing the agent token.'
+          : badNasReset;
+    }
+    if (errors.isNotEmpty) return errors;
+    for (final MapEntry(:key, :value) in values.entries) {
+      if (value == null) {
+        configSaved.remove(key);
+      } else {
+        configSaved[key] = value;
+      }
+      if (fields[key]!['restart'] == true) {
+        restartPending = true;
+        restartKeys.add(key);
+      }
+    }
+    return const {};
+  }
+
   Map<String, dynamic>? seriesDefault = {
     'name': 'Fauda (2015)',
     'tag': 'michael',
@@ -118,7 +507,13 @@ class FakeServer {
   };
 
   String get url => 'http://127.0.0.1:${_server.port}';
-  String get token => 'tok-$password';
+  String get token => _passwordChanges == 0
+      ? 'tok-$password'
+      : 'tok-$password-$_passwordChanges';
+
+  /// Grows with each admin password that comes with new tokens ([configSession]),
+  /// which makes the old [token] worthless.
+  int _passwordChanges = 0;
 
   Future<void> start() async {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -147,9 +542,13 @@ class FakeServer {
       await req.response.close();
     }
 
+    if (refusals['$method $path'] case (final status, final answer)?) {
+      return send(answer, status: status);
+    }
+
     if (path == '/api/auth') {
       return send({
-        'required': true,
+        'required': !lockedOpen,
         'user_login': userPassword != null,
         'settings_locked': settingsLocked,
         'version': 2,
@@ -168,17 +567,20 @@ class FakeServer {
     final supplied = auth.startsWith('Bearer ')
         ? auth.substring(7)
         : (req.uri.queryParameters['token'] ?? '');
-    final role = supplied == token
+    final role = lockedOpen || supplied == token
         ? 'admin'
         : supplied == userToken
         ? 'user'
         : null;
-    if (role == null) return send({'detail': 'Not authorized'}, status: 401);
+    if (role == null || sessionDropped) {
+      return send({'detail': 'Not authorized'}, status: 401);
+    }
     if (role == 'user') {
       // the real server maps endpoint prefixes to pages; mirror the ones
       // the tests touch
       final adminOnly =
           path.startsWith('/api/settings') ||
+          path.startsWith('/api/config') ||
           path.startsWith('/api/cookie') ||
           path.startsWith('/api/cache');
       final needsLibrary = path.startsWith('/api/torrents');
@@ -225,6 +627,67 @@ class FakeServer {
           return send({'detail': 'Wrong settings password'}, status: 401);
         }
         return send({'token': settingsToken});
+      case ('GET' || 'PATCH', '/api/config') when !configSupported:
+        return send({'detail': 'Not Found'}, status: 404);
+      case ('GET', '/api/config'):
+        return send(configJson);
+      case ('PATCH' || 'POST', '/api/config' || '/api/config/test')
+          when !unlocked:
+        return send({
+          'detail': 'Settings are locked — enter the settings password',
+        }, status: 403);
+      case ('PATCH', '/api/config'):
+        final values = json['values'] as Map<String, dynamic>;
+        if (lockedOpen && !values.keys.every(_accessKeys.contains)) {
+          return send({'detail': needPassword}, status: 403);
+        }
+        final errors = _saveConfig(values);
+        if (errors.isNotEmpty) {
+          return send({
+            'detail': 'Some values are not valid.',
+            'errors': errors,
+          }, status: 422);
+        }
+        if (values.containsKey('ADMIN_PASSWORD')) {
+          if (configSession) {
+            _passwordChanges++;
+          } else {
+            sessionDropped = true;
+          }
+        }
+        if (values['ADMIN_PASSWORD'] == '' && !settingsLocked) {
+          lockedOpen = true; // nothing left that asks for a password
+        }
+        if ('${values['ADMIN_PASSWORD'] ?? ''}'.isNotEmpty ||
+            '${values['SETTINGS_PASSWORD'] ?? ''}'.isNotEmpty) {
+          lockedOpen = false;
+        }
+        if (values.containsKey('SETTINGS_PASSWORD') && configSession) {
+          settingsLocked = '${values['SETTINGS_PASSWORD'] ?? ''}'.isNotEmpty;
+        }
+        final admin = values.containsKey('ADMIN_PASSWORD');
+        final settingsChanged = values.containsKey('SETTINGS_PASSWORD');
+        return send({
+          ...configJson,
+          // "" says that no token is needed anymore
+          if (configSession && (admin || settingsChanged))
+            'session': {
+              if (admin)
+                'token': '${values['ADMIN_PASSWORD'] ?? ''}'.isEmpty
+                    ? ''
+                    : token,
+              if (settingsChanged)
+                'settings_token': settingsLocked ? settingsToken : '',
+            },
+        });
+      case ('POST', '/api/config/test') when lockedOpen:
+        return send({'detail': needPassword}, status: 403);
+      case ('POST', '/api/config/test'):
+        return send(
+          configTestOk
+              ? {'ok': true, 'message': 'Connected to ${json['group']}.'}
+              : {'ok': false, 'message': "Can't reach ${json['group']}."},
+        );
       case ('POST', '/api/cache/clear'):
         if (!unlocked) {
           return send({'detail': 'Settings are locked'}, status: 403);
@@ -251,6 +714,8 @@ class FakeServer {
           'telegram': true,
           'settings': settings,
           'unread_events': 3,
+          if (configSupported && statusHasRestart)
+            'restart_pending': restartPending,
           'settings_locked': settingsLocked,
           'role': role,
           'user_login': userPassword != null,

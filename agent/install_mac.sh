@@ -44,22 +44,30 @@ echo "==> installing the agent into $DEST"
 mkdir -p "$DEST"
 cp "$SRC/qnap_agent.py" "$SRC/requirements.txt" "$DEST/"
 [ -f "$DEST/.env" ] || cp "$SRC/.env.example" "$DEST/.env"
+chmod 600 "$DEST/.env"  # holds the agent token, maybe the NAS password
 if [ ! -x "$DEST/.venv/bin/python" ]; then
   python3 -m venv "$DEST/.venv"
 fi
 "$DEST/.venv/bin/pip" install -q --upgrade -r "$DEST/requirements.txt"
 
-if grep -qE '^(QNAP_PASSWORD|AGENT_TOKEN)=\s*$' "$DEST/.env"; then
+if grep -qE '^(WEBAPP_URL|AGENT_TOKEN)=[[:space:]]*$' "$DEST/.env"; then
   echo
-  echo "!! $DEST/.env still has empty values. Fill in QNAP_HOST/USER/PASSWORD,"
-  echo "   WEBAPP_URL and AGENT_TOKEN, then run this script again."
+  echo "!! $DEST/.env still has empty values. Fill in WEBAPP_URL and AGENT_TOKEN,"
+  echo "   then run this script again. The NAS address and login are set in the web"
+  echo "   app under Settings."
   echo "   Test first with:  $DEST/.venv/bin/python $DEST/qnap_agent.py --once"
   exit 1
 fi
 
 echo "==> test run (one report)"
-if ! "$DEST/.venv/bin/python" "$DEST/qnap_agent.py" --once --post; then
-  echo "!! the agent could not collect or post a report — fix .env and retry" >&2
+rc=0
+"$DEST/.venv/bin/python" "$DEST/qnap_agent.py" --once --post || rc=$?
+if [ "$rc" -eq 2 ]; then
+  echo "!! the web app got the report, but the NAS could not be read. Check its address"
+  echo "   and login in the web app under Settings; the agent picks changes up by itself."
+elif [ "$rc" -ne 0 ]; then
+  echo "!! the agent could not post a report. Check WEBAPP_URL and AGENT_TOKEN in" >&2
+  echo "   $DEST/.env and run this script again" >&2
   exit 1
 fi
 

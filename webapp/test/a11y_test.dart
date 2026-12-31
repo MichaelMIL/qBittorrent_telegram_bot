@@ -81,6 +81,11 @@ Future<void> _detail(WidgetTester tester) async {
   await _tap(tester, find.text('Fauda.S05E10.1080p.WEB.H264-NTb'));
 }
 
+Future<void> _config(WidgetTester tester, String group) async {
+  await _go(tester, 'Settings');
+  await openConfig(tester, group);
+}
+
 Future<void> _magnetPicker(WidgetTester tester) async {
   await _go(tester, 'Search');
   await _tap(tester, find.text('Magnet / .torrent'));
@@ -101,7 +106,38 @@ final _screens = <String, (List<Size>, Future<void> Function(WidgetTester))>{
   'activity': ([_phone, _tall], (t) => _go(t, 'Activity')),
   'plex': ([_phone], (t) => _go(t, 'Plex')),
   'nas': ([_phone, _tall], (t) => _go(t, 'NAS')),
-  'settings': ([_phone, _tall], (t) => _go(t, 'Settings')),
+  'settings': ([_phone, const Size(390, 3600)], (t) => _go(t, 'Settings')),
+  'config': ([_phone, _tall, _desktop], (t) => _config(t, 'qBittorrent')),
+  'configList': ([_phone], (t) => _config(t, 'Telegram bot')),
+  'configChoice': ([_phone], (t) => _config(t, 'Poster cache')),
+  'configSwitch': ([_phone], (t) => _config(t, 'Web app')),
+  'configEdited': (
+    [_tall],
+    (t) async {
+      await _config(t, 'qBittorrent');
+      await _tap(t, find.text('Test connection'));
+      await _tap(t, find.text('Change'));
+      await t.enterText(find.byType(TextField).hitTestable().at(1), '99999');
+      await t.pump();
+      expect(find.text('1 value to fix'), findsOneWidget);
+    },
+  ),
+  'configReset': (
+    [_tall],
+    (t) async {
+      await _config(t, 'qBittorrent');
+      await _tap(t, find.text('Reset'));
+    },
+  ),
+  'configWarning': (
+    [_phone],
+    (t) async {
+      await _config(t, 'Passwords');
+      await _tap(t, find.text('Clear'));
+      await _tap(t, find.text('Save'));
+      expect(find.byType(AlertDialog), findsOneWidget);
+    },
+  ),
   'moreSheet': (
     [_phone],
     (t) async {
@@ -149,7 +185,7 @@ void main() {
     await loadAppFonts();
   });
   setUp(() async {
-    server = FakeServer();
+    server = FakeServer()..restartPending = true;
     await server.start();
   });
   tearDown(() => server.stop());
@@ -184,6 +220,25 @@ void main() {
       final state = await boot(tester, server);
       await settle(tester);
       await check(tester, 'login', theme, _phone);
+      semantics.dispose();
+      await finish(tester, state);
+    });
+
+    testWidgets('the unprotected state meets the guidelines ($theme)', (
+      tester,
+    ) async {
+      themed(tester);
+      final semantics = tester.ensureSemantics();
+      server
+        ..lockedOpen = true
+        ..configEnv.remove('ADMIN_PASSWORD');
+      final state = await boot(tester, server, size: _tall);
+      await settle(tester);
+      await _go(tester, 'Settings');
+      await check(tester, 'settingsUnprotected', theme, _tall);
+      await openConfig(tester, 'qBittorrent');
+      await tester.pump(const Duration(seconds: 1));
+      await check(tester, 'configUnprotected', theme, _tall);
       semantics.dispose();
       await finish(tester, state);
     });
@@ -275,6 +330,41 @@ void main() {
       contains('Library search'),
     );
     semantics.dispose();
+    await finish(tester, state);
+  });
+
+  testWidgets('configuration controls say what they are for', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final state = await boot(tester, server, size: _tall);
+    await login(tester, state, server);
+    await _config(tester, 'qBittorrent');
+    String label(Finder finder) =>
+        tester.getSemantics(finder).getSemanticsData().label;
+    expect(label(find.byType(TextField).first), 'Host');
+    expect(label(find.text('Reset')), 'Reset Password');
+    expect(label(find.text('Change')), 'Change Password');
+    await tester.enterText(find.byType(TextField).at(1), '99999');
+    await tester.pump();
+    final error = tester
+        .getSemantics(find.text('Must be between 1 and 65535.'))
+        .getSemanticsData();
+    expect(error.flagsCollection.isLiveRegion, isTrue);
+    semantics.dispose();
+    await finish(tester, state);
+  });
+
+  testWidgets('Tab goes through a form from top to bottom', (tester) async {
+    final state = await boot(tester, server, size: _desktop);
+    await login(tester, state, server);
+    await _config(tester, 'qBittorrent');
+    await tester.tap(find.byType(TextField).first);
+    final tops = <double>[];
+    for (var i = 0; i < 5; i++) {
+      tops.add(FocusManager.instance.primaryFocus!.rect.center.dy);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(tops, [...tops]..sort());
     await finish(tester, state);
   });
 

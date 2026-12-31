@@ -9,8 +9,7 @@ from pathlib import Path
 
 import pytest
 
-# config reads the environment at import; a value set here (even an empty one)
-# also wins over a developer's .env
+# a value set here (even an empty one) also wins over a developer's .env
 os.environ.update(
     DATA_DIR=tempfile.mkdtemp(prefix="qbit-tests-"),
     ALLOWED_USER_IDS="1",
@@ -18,24 +17,29 @@ os.environ.update(
     WEB_PASSWORD="",
     USER_PASSWORD="",
     SETTINGS_PASSWORD="",
+    BOT_TOKEN="",
+    HEBITS_COOKIE="",
+    PLEX_TOKEN="",
+    AGENT_TOKEN="",
 )
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fake_qbittorrent import FakeQbittorrent  # noqa: E402
 
-from qbit_bot import config, qbit  # noqa: E402
+from qbit_bot import config, config_store, qbit  # noqa: E402
 
 
 @pytest.fixture(params=["4.6", "5.1", "5.3"])
 def server(request, monkeypatch):
     fake = FakeQbittorrent(request.param)
-    monkeypatch.setitem(config.QBIT, "host", "127.0.0.1")
-    monkeypatch.setitem(config.QBIT, "port", fake.port)
-    monkeypatch.setitem(config.QBIT, "username", "admin")
-    monkeypatch.setitem(config.QBIT, "password", "secret")
+    monkeypatch.setenv("QBIT_HOST", "127.0.0.1")
+    monkeypatch.setenv("QBIT_PORT", str(fake.port))
+    monkeypatch.setenv("QBIT_USERNAME", "admin")
+    monkeypatch.setenv("QBIT_PASSWORD", "secret")
     monkeypatch.setattr(qbit, "_local", threading.local())
     for f in config.DATA_DIR.glob("*.json"):
         f.unlink()
+    config_store.reload(strict=True)  # as a restart: a vanished file alone changes nothing
     yield fake
     fake.close()
 

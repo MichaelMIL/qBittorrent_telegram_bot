@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Capture your hebits.net session cookie and store it in .env.
+"""Capture your hebits.net session cookie and save it with the bot's settings
+(data/config.json, the same place the web app and /cookie save it to).
 
 Tries to pull the cookie automatically from your browsers' cookie stores
 (close the browser first if extraction fails — some browsers lock the DB).
@@ -11,12 +12,12 @@ Usage:
 """
 
 import sys
-from pathlib import Path
 
 import requests
 
+from qbit_bot import config_store
+
 HEBITS_URL = "https://hebits.net"
-ENV_PATH = Path(__file__).resolve().parent / ".env"
 BROWSERS = ("firefox", "chrome", "chromium", "brave", "edge", "opera", "safari")
 
 
@@ -60,12 +61,20 @@ def candidates_from_browsers():
             print(f"  {name}: no hebits.net cookies")
 
 
-def save_to_env(cookie: str) -> None:
-    lines = ENV_PATH.read_text().splitlines() if ENV_PATH.exists() else []
-    lines = [l for l in lines if not l.startswith("HEBITS_COOKIE=")]
-    lines.append(f"HEBITS_COOKIE={cookie}")
-    ENV_PATH.write_text("\n".join(lines) + "\n")
-    print(f"✔ Saved to {ENV_PATH}")
+def save(cookie: str) -> bool:
+    try:
+        config_store.reload(strict=True)
+        config_store.update({"HEBITS_COOKIE": cookie})
+    except config_store.ConfigFileError as e:
+        print(f"✘ {e}")
+    except config_store.InvalidConfig as e:
+        print(f"✘ Couldn't save it: {e.errors['HEBITS_COOKIE']}")
+    except OSError as e:
+        print(f"✘ Couldn't write {config_store.CONFIG_PATH}: {e.strerror}")
+    else:
+        print(f"✔ Saved to {config_store.CONFIG_PATH}. A running bot uses it right away.")
+        return True
+    return False
 
 
 def main() -> int:
@@ -75,9 +84,7 @@ def main() -> int:
             user = validate(cookie)
             if user:
                 print(f"✔ Valid session found in {browser} — logged in as “{user}”")
-                save_to_env(cookie)
-                print("Restart the bot (or use /cookie in Telegram) and you're set.")
-                return 0
+                return 0 if save(cookie) else 1
             print(f"  {browser}: found cookies but the session is not valid")
         print("\nNo valid session found automatically.")
         print("Log in at https://hebits.net (tick “keep me logged in”), then either")
@@ -94,8 +101,7 @@ def main() -> int:
         print("✘ That cookie didn't work (HeBits doesn't recognize the session).")
         return 1
     print(f"✔ Valid — logged in as “{user}”")
-    save_to_env(cookie)
-    return 0
+    return 0 if save(cookie) else 1
 
 
 if __name__ == "__main__":

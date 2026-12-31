@@ -14,6 +14,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from . import config
+from .config_store import ConfigFileError, InvalidConfig
 from .hebits import (
     HebitsError,
     hebits_download,
@@ -354,7 +355,12 @@ async def cmd_cookie(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    save_hebits_cookie(cookie)
+    try:
+        save_hebits_cookie(cookie)
+    except (ConfigFileError, InvalidConfig, OSError) as e:
+        reason = " ".join(e.errors.values()) if isinstance(e, InvalidConfig) else e
+        await update.message.reply_text(f"❌ The cookie works, but couldn't be saved. {reason}")
+        return
     # remove the message containing the session cookie from the chat
     try:
         await update.message.delete()

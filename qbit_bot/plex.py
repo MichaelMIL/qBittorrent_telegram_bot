@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 
 import requests
 
-from .config import PLEX_TOKEN, PLEX_URL
+from . import config_store
 
 
 class PlexError(Exception):
@@ -14,20 +14,24 @@ class PlexError(Exception):
 def plex_request(path: str) -> requests.Response:
     """GET from the Plex server. A token is optional: without one, Plex must
     allow the bot's IP (Settings → Network → allowed-without-auth list)."""
+    settings = config_store.get_many("PLEX_URL", "PLEX_TOKEN")
+    url, token = settings["PLEX_URL"], settings["PLEX_TOKEN"]
     headers = {"Accept": "application/xml"}
-    if PLEX_TOKEN:
-        headers["X-Plex-Token"] = PLEX_TOKEN
+    if token:
+        headers["X-Plex-Token"] = token
     try:
-        r = requests.get(f"{PLEX_URL}{path}", headers=headers, timeout=15)
+        r = requests.get(f"{url}{path}", headers=headers, timeout=15, allow_redirects=False)
     except requests.RequestException as e:
-        raise PlexError(f"Can't reach Plex at {PLEX_URL} ({e.__class__.__name__}).")
+        raise PlexError(f"Can't reach Plex at {url} ({e.__class__.__name__}).")
+    if 300 <= r.status_code < 400:  # following it would hand the token to whoever it names
+        raise PlexError(f"{url} redirects to another address. Enter that one as the Plex address.")
     if r.status_code == 401:
-        if PLEX_TOKEN:
-            raise PlexError("Plex rejected the token (401) — check PLEX_TOKEN in .env.")
+        if token:
+            raise PlexError("Plex rejected the token (401) — check PLEX_TOKEN in Settings or .env.")
         raise PlexError(
             "Plex refused the request (401). Add this machine's IP to Plex "
             "Settings → Network → “List of IP addresses and networks that are "
-            "allowed without auth” (e.g. 127.0.0.1), or set PLEX_TOKEN in .env."
+            "allowed without auth” (e.g. 127.0.0.1), or set PLEX_TOKEN in Settings or .env."
         )
     if not r.ok:
         raise PlexError(f"Plex returned HTTP {r.status_code} for {path}.")

@@ -7,9 +7,13 @@ typedef Json = Map<String, dynamic>;
 
 /// Error from the backend (or the network), with the server's `detail` text.
 class ApiException implements Exception {
-  ApiException(this.status, this.message);
+  ApiException(this.status, this.message, {this.errors = const {}});
   final int status;
   final String message;
+
+  /// What is wrong with each refused value, by its key (a 422 from
+  /// `PATCH /api/config`); empty for every other error.
+  final Map<String, String> errors;
 
   bool get unauthorized => status == 401;
 
@@ -19,8 +23,24 @@ class ApiException implements Exception {
   bool get settingsLocked =>
       status == 403 && message.toLowerCase().contains('settings are locked');
 
+  /// Without any password the server turns down more: other changes than to
+  /// the passwords ([needsAdminPassword]), a host name instead of an address,
+  /// other websites. Again only the text says so.
+  bool get unprotected {
+    final text = message.toLowerCase();
+    return status == 403 &&
+        (needsAdminPassword ||
+            text.contains('open the app by its ip address') ||
+            text.contains('until an admin password is set'));
+  }
+
+  /// See `locked_open` of `GET /api/config`.
+  bool get needsAdminPassword =>
+      status == 403 &&
+      message.toLowerCase().contains('set an admin password first');
+
   /// This login may not use the endpoint (page disabled, or admin only).
-  bool get forbidden => status == 403 && !settingsLocked;
+  bool get forbidden => status == 403 && !settingsLocked && !unprotected;
 
   /// Short headline for a full-pane error; [message] has the details.
   String get title => switch (status) {
@@ -151,6 +171,10 @@ class ApiClient {
             (res.statusCode >= 500
                 ? 'The server ran into a problem (HTTP ${res.statusCode}).'
                 : 'The server refused the request (HTTP ${res.statusCode}).'),
+        errors: {
+          if (map?['errors'] case final Map<dynamic, dynamic> errors)
+            for (final e in errors.entries) '${e.key}': '${e.value}',
+        },
       );
     }
     // every endpoint answers with an object; anything else is wrapped

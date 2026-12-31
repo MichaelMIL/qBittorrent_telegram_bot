@@ -1,12 +1,12 @@
 """Application wiring and entry point: the Telegram bot plus (unless
 WEB_ENABLED=0) the web app's API server, both on one asyncio loop so they
-share background jobs, the settings wake-up event and the HeBits cookie."""
+share background jobs, the settings wake-up event and the configuration."""
 
 import asyncio
 import logging
 
 from telegram import Update
-from telegram.error import Conflict, NetworkError
+from telegram.error import Conflict, InvalidToken, NetworkError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -16,7 +16,7 @@ from telegram.ext import (
     filters,
 )
 
-from . import config, storage
+from . import config, config_store, storage
 from .handlers import (
     cmd_cancel,
     cmd_categories,
@@ -55,11 +55,21 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         log.exception("Unhandled error while processing %s", update, exc_info=err)
 
 
+def _not_about_the_token(record: logging.LogRecord) -> bool:
+    """Drops python-telegram-bot's traceback for a rejected token, which spells
+    the token out; main() says what is wrong."""
+    return not (record.exc_info and isinstance(record.exc_info[1], InvalidToken))
+
+
 def main():
     if not config.BOT_TOKEN:
         raise SystemExit("Set BOT_TOKEN in .env (or run `python web.py` for the web app only).")
     if not config.ALLOWED_USER_IDS:
         raise SystemExit("Set ALLOWED_USER_IDS in .env — the bot must not be open to everyone.")
+    if config.WEB_ENABLED:
+        from qbit_web.server import ensure_port_free
+
+        ensure_port_free()
 
     # background work owned by the bot: the three job loops and (optionally)
     # the web server. Started once the application is initialized, stopped —
@@ -122,4 +132,11 @@ def main():
     app.add_error_handler(on_error)
 
     log.info("Bot starting…")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    logging.getLogger("telegram.ext").addFilter(_not_about_the_token)
+    try:
+        app.run_polling(allowed_updates=Update.ALL_TYPES)
+    except InvalidToken:
+        raise SystemExit(
+            f"Telegram rejected BOT_TOKEN — correct it in {config_store.CONFIG_PATH} if it was "
+            "saved from the web app, else in .env."
+        ) from None

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/models.dart';
+import 'package:qbit_web/server_config.dart';
 import 'package:qbit_web/torrent_toggles.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,6 +17,15 @@ class AppState extends ChangeNotifier {
 
   /// Pause/resume requests the library and detail screens show optimistically.
   late final TorrentToggles toggles = TorrentToggles(api);
+
+  /// Everything that can be configured on the server (admins only). Its
+  /// changes are this object's changes too.
+  late final ServerConfigStore config = ServerConfigStore(api)
+    ..addListener(notifyListeners);
+
+  /// Asked before the user leaves the page open above the tabs by way of the
+  /// navigation; false keeps it open. Set by a page with unsaved changes.
+  Future<bool> Function()? leaveGuard;
   bool ready = false; // prefs loaded, first /api/auth attempt done
   bool authRequired = false;
   bool settingsLocked = false; // server has SETTINGS_PASSWORD set
@@ -24,6 +34,7 @@ class AppState extends ChangeNotifier {
   Status? status;
   Json _statusJson = const {};
   String _statusText = ''; // last answer, to skip no-op rebuilds
+  int _logouts = 0; // tokens that arrive after one are no longer wanted
   int _statusSeq = 0; // stale-response guard, also bumped by local changes
   Timer? _poll;
   AppLifecycleListener? _lifecycle;
@@ -89,6 +100,7 @@ class AppState extends ChangeNotifier {
             ? null
             : 'Session expired — log in again';
         api.token = '';
+        config.clear();
       } else {
         connectError = e.message;
       }
@@ -128,6 +140,32 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Saves configuration [values] (see [ServerConfigStore.save]) and takes over
+  /// the tokens that come back. That happens here because the page that asked
+  /// may be gone by then. False when the user has logged out meanwhile.
+  Future<bool> saveConfig(Map<String, Object?> values) async {
+    final logouts = _logouts;
+    final session = await config.save(values);
+    if (logouts != _logouts) return false;
+    await adoptSession(session);
+    return true;
+  }
+
+  /// Carries on with the tokens the server hands out when a password change has
+  /// made the current ones worthless. [session] as in the answer to
+  /// `PATCH /api/config`; an empty token means none is needed anymore.
+  Future<void> adoptSession(Json session) async {
+    if (session['settings_token'] case final String token) {
+      api.settingsToken = token;
+      if (token.isEmpty) settingsLocked = false;
+    }
+    if (session['token'] case final String token) {
+      api.token = token;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('token', token);
+    }
+  }
+
   void lockSettings() {
     settingsLocked = true;
     api.settingsToken = '';
@@ -135,9 +173,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _logouts++;
     api.token = '';
     api.settingsToken = '';
     connected = false;
+    config.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('token');
     notifyListeners();
@@ -146,8 +186,12 @@ class AppState extends ChangeNotifier {
   /// Returns whether anything changed.
   bool _setStatus(Json json) {
     _statusSeq++; // whatever is still under way is older than this
+    // the configuration's answers say this too; the latest word counts
+    final pending = json['restart_pending'];
+    final news = pending is bool && pending != config.restartPending;
+    if (news) config.restartPending = pending;
     final encoded = jsonEncode(json);
-    if (status != null && encoded == _statusText) return false;
+    if (status != null && encoded == _statusText) return news;
     _statusText = encoded;
     _statusJson = json;
     status = Status.fromJson(json);
@@ -166,6 +210,7 @@ class AppState extends ChangeNotifier {
       if (e.unauthorized) {
         connected = false;
         api.token = '';
+        config.clear();
         connectError = 'Session expired — log in again';
         notifyListeners();
       }
@@ -211,6 +256,7 @@ class AppState extends ChangeNotifier {
     _poll?.cancel();
     _lifecycle?.dispose();
     toggles.dispose();
+    config.dispose();
     api.close();
     super.dispose();
   }

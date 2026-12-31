@@ -122,6 +122,25 @@ Future<void> openPage(WidgetTester tester, String label) async {
 /// Switch the shell to Search.
 Future<void> openSearch(WidgetTester tester) => openPage(tester, 'Search');
 
+/// From Settings, open the editor of the configuration group titled [title].
+Future<void> openConfig(
+  WidgetTester tester,
+  String title, [
+  int rounds = 12,
+]) async {
+  final row = find.widgetWithText(ListTile, title);
+  // the rail scrolls too
+  final list = find.descendant(
+    of: find.byType(ListView).hitTestable(),
+    matching: find.byType(Scrollable),
+  );
+  await tester.scrollUntilVisible(row, 150, scrollable: list.first);
+  await tester.ensureVisible(row);
+  await tester.pump();
+  await tester.tap(row);
+  await settle(tester, rounds);
+}
+
 /// Whether at least one widget matched by [finder] is actually shown.
 ///
 /// The shell (and the browse screen's category tabs) keep every child mounted

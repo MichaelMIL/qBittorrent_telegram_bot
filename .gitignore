@@ -23,3 +23,4 @@ android/key.properties
 *.p8
 *.mobileprovision
 .claude/worktrees/
+agent.zip

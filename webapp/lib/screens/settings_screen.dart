@@ -4,10 +4,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/format.dart';
 import 'package:qbit_web/models.dart';
+import 'package:qbit_web/screens/config_screen.dart';
+import 'package:qbit_web/server_config.dart';
 import 'package:qbit_web/state.dart';
 import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/common.dart';
 import 'package:qbit_web/widgets/password_form.dart';
+import 'package:qbit_web/widgets/settings_kit.dart';
 
 /// What a maintenance action reports back.
 typedef _Outcome = ({String text, bool ok});
@@ -20,8 +23,9 @@ class _Change {
   final Object shown;
 }
 
-/// Server status, tunables (applied immediately, persisted by the backend),
-/// category to Plex library map, HeBits cookie, maintenance actions.
+/// Server status, the way to the server's configuration, tunables (applied
+/// immediately, persisted by the backend), category to Plex library map, user
+/// access, maintenance actions.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -39,6 +43,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Label of the maintenance action that is running (one at a time).
   String? _running;
+
+  /// A cookie the server didn't take, to offer again.
+  String _cookie = '';
 
   /// The newest change of each control still on its way to the server, shown
   /// as if already made.
@@ -65,8 +72,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _load() {
     unawaited(AppScope.read(context).refreshStatus());
+    unawaited(_loadConfig());
     return _enqueue(_fetch);
   }
+
+  Future<void> _loadConfig({bool retry = false}) async {
+    final state = AppScope.read(context);
+    final error = await state.config.load(retry: retry);
+    if (error != null && mounted) state.onLoadError(error);
+  }
+
+  Future<void> _openConfig(String group) =>
+      Navigator.of(context).push(ConfigScreen.route(group));
 
   Future<void> _fetch() async {
     final state = AppScope.read(context);
@@ -210,6 +227,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           );
   }
 
+  /// For servers whose configuration can't be edited here; otherwise the
+  /// cookie has its place there.
   Future<void> _updateCookie() async {
     final cookie = await promptText(
       context,
@@ -217,12 +236,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       hint:
           'Paste the whole Cookie request header: browser DevTools, Network, '
           'any hebits.net request',
+      initial: _cookie,
       multiline: true,
       confirm: 'Check and save',
     );
     if (cookie == null || !mounted) return;
+    _cookie = cookie;
     await _run('Update cookie', (api) async {
       final r = await api.put('/api/cookie', {'cookie': cookie});
+      _cookie = '';
       return (text: 'Cookie saved, logged in as “${r['user']}”.', ok: true);
     });
   }
@@ -274,7 +296,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    if (!state.settingsUnlocked) return const _LockedView();
+    if (!state.settingsUnlocked) return const SettingsLockedView();
     final settings = _settings;
     final error = _error;
 
@@ -333,14 +355,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   List<Widget> _sectionsFor(AppState state, AppSettings s) {
     final status = state.status;
+    final config = state.config.value;
     return [
       if (status != null) ...[
         const SectionTitle('Status'),
         _StatusCard(status),
       ],
 
+      SectionTitle(
+        'Server configuration',
+        // with large text it would squeeze the title; the banner says it too
+        trailing:
+            state.config.restartPending &&
+                MediaQuery.textScalerOf(context).scale(1) <= 1.3
+            ? ToneChip(
+                'Needs restart',
+                tone: context.appColors.warn,
+                icon: Icons.restart_alt,
+              )
+            : null,
+      ),
+      if (state.config.lockedOpen) ...[
+        AdminPasswordBanner(
+          onSetPassword: config?.group('access') != null
+              ? () => _openConfig('access')
+              : null,
+        ),
+        const SizedBox(height: Space.sm),
+      ],
+      if (state.config.restartPending) ...[
+        const RestartBanner(),
+        const SizedBox(height: Space.sm),
+      ],
+      _ConfigIndex(
+        config: state.config,
+        onOpen: _openConfig,
+        onRetry: () => _loadConfig(retry: true),
+      ),
+
       const SectionTitle('Automation'),
-      _Group(
+      SettingsGroup(
         children: [
           _picker(
             icon: Icons.new_releases_outlined,
@@ -379,7 +433,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
 
       const SectionTitle('Plex'),
-      _Group(
+      SettingsGroup(
         children: [
           SwitchListTile(
             secondary: const Icon(Icons.movie_filter_outlined),
@@ -402,7 +456,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
 
       const SectionTitle('HeBits'),
-      _Group(
+      SettingsGroup(
         children: [
           _action(
             'Check cookie',
@@ -410,33 +464,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
             subtitle: 'See whether the saved login still works',
             run: _checkCookie,
           ),
-          ListTile(
-            leading: const Icon(Icons.cookie_outlined),
-            title: const Text('Update cookie'),
-            subtitle: const Text(
-              'Paste the Cookie header from your logged-in browser',
+          if (config?.group('hebits') != null)
+            ListTile(
+              leading: const Icon(Icons.cookie_outlined),
+              title: const Text('Update cookie'),
+              subtitle: const Text('Under Server configuration, HeBits'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openConfig('hebits'),
+            )
+          else
+            ListTile(
+              leading: const Icon(Icons.cookie_outlined),
+              title: const Text('Update cookie'),
+              subtitle: const Text(
+                'Paste the Cookie header from your logged-in browser',
+              ),
+              trailing: _running == 'Update cookie'
+                  ? const BusySpinner()
+                  : const Icon(Icons.chevron_right),
+              onTap: _running == null ? _updateCookie : null,
             ),
-            trailing: _running == 'Update cookie'
-                ? const _Spinner()
-                : const Icon(Icons.chevron_right),
-            onTap: _running == null ? _updateCookie : null,
-          ),
         ],
       ),
 
       const SectionTitle('User access'),
-      _Group(
+      SettingsGroup(
         children: [
           if (status != null && !status.userLogin)
-            const ListTile(
-              leading: Icon(Icons.info_outline),
-              title: Text('No user login configured'),
-              subtitle: Text(
-                'Set USER_PASSWORD next to ADMIN_PASSWORD in the '
-                "server's .env to give someone a restricted login; "
-                'the switches below then decide what they see.',
+            if (config?.group('access') != null)
+              ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: const Text('No user login configured'),
+                subtitle: const Text(
+                  'Set a user password to give someone a restricted login; '
+                  'the switches below then decide what they see.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openConfig('access'),
+              )
+            else
+              const ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text('No user login configured'),
+                subtitle: Text(
+                  'Set USER_PASSWORD next to ADMIN_PASSWORD in the '
+                  "server's .env to give someone a restricted login; "
+                  'the switches below then decide what they see.',
+                ),
               ),
-            ),
           for (final (page, title, subtitle) in _userPageRows)
             SwitchListTile(
               title: Text(title),
@@ -453,7 +528,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
 
       const SectionTitle('Maintenance'),
-      _Group(
+      SettingsGroup(
         children: [
           _action(
             'Refresh qBittorrent list',
@@ -468,7 +543,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             run: _checkFavorites,
           ),
           if (status != null)
-            _ControlRow(
+            ControlRow(
               icon: Icons.image_outlined,
               title:
                   'Poster cache: ${status.cacheCovers} posters, '
@@ -479,7 +554,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? () => _run('Clear cache', _clearCache)
                     : null,
                 child: _running == 'Clear cache'
-                    ? const _Spinner()
+                    ? const BusySpinner()
                     : const Text('Clear cache'),
               ),
             ),
@@ -487,9 +562,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
 
       const SectionTitle('Connection'),
-      _Group(
+      SettingsGroup(
         children: [
-          _ControlRow(
+          ControlRow(
             icon: Icons.dns_outlined,
             title: state.api.baseUrl,
             subtitle: [
@@ -519,7 +594,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     title: Text(label),
     subtitle: Text(subtitle),
     trailing: _running == label
-        ? const _Spinner()
+        ? const BusySpinner()
         : const Icon(Icons.play_arrow_outlined),
     onTap: _running == null ? () => _run(label, run) : null,
   );
@@ -535,11 +610,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final shown = _shown(key, value);
     // a value set elsewhere (the bot, by hand) may not be among the choices
     final choices = {...?_choices[key], shown}.toList()..sort();
-    return _ControlRow(
+    return ControlRow(
       icon: icon,
       title: title,
       subtitle: subtitle,
-      control: _Dropdown<int>(
+      control: AppDropdown<int>(
         label: title,
         value: shown,
         items: {for (final c in choices) c: format(c)},
@@ -590,10 +665,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           )
         else
           for (final category in categories)
-            _ControlRow(
+            ControlRow(
               icon: Icons.folder_outlined,
               title: category,
-              control: _Dropdown<String>(
+              control: AppDropdown<String>(
                 label: 'Plex library for $category',
                 value: _shown(
                   'map:$category',
@@ -618,159 +693,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
-/// A card of rows with hairlines between them.
-class _Group extends StatelessWidget {
-  const _Group({required this.children});
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Card(
-    margin: EdgeInsets.zero,
-    clipBehavior: Clip.antiAlias,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final (i, child) in children.indexed) ...[
-          if (i > 0) const Divider(),
-          child,
-        ],
-      ],
-    ),
-  );
-}
-
-/// Like a `ListTile` with a control at its end, which moves below the text
-/// when the row is too narrow (phones, large text).
-class _ControlRow extends StatelessWidget {
-  const _ControlRow({
-    required this.icon,
-    required this.title,
-    required this.control,
-    this.subtitle,
+/// The groups of the server's configuration, each opening its editor.
+class _ConfigIndex extends StatelessWidget {
+  const _ConfigIndex({
+    required this.config,
+    required this.onOpen,
+    required this.onRetry,
   });
-  final IconData icon;
-  final String title;
-  final String? subtitle;
-  final Widget control;
+  final ServerConfigStore config;
+  final ValueChanged<String> onOpen;
+  final VoidCallback onRetry;
+
+  static const _icons = <String, IconData>{
+    'qbittorrent': Icons.download_outlined,
+    'hebits': Icons.cookie_outlined,
+    'plex': Icons.movie_filter_outlined,
+    'telegram': Icons.send_outlined,
+    'web': Icons.language,
+    'access': Icons.key_outlined,
+    'cache': Icons.image_outlined,
+    'nas': Icons.storage_outlined,
+    'nas_agent': Icons.lan_outlined,
+  };
 
   @override
   Widget build(BuildContext context) {
-    final tile = Theme.of(context).listTileTheme;
-    final text = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: tile.titleTextStyle),
-        if (subtitle != null) Text(subtitle!, style: tile.subtitleTextStyle),
-      ],
-    );
-    return Semantics(
-      container: true, // or the whole card is read as one paragraph
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: Space.lg,
-          vertical: Space.md,
-        ),
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final stacked =
-                box.maxWidth < MediaQuery.textScalerOf(context).scale(300);
-            return Row(
-              crossAxisAlignment: stacked
-                  ? CrossAxisAlignment.start
-                  : CrossAxisAlignment.center,
-              children: [
-                Icon(icon, color: tile.iconColor),
-                const SizedBox(width: Space.md), // where ListTile puts its text
-                Expanded(
-                  child: stacked
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            text,
-                            const SizedBox(height: Space.sm),
-                            control,
-                          ],
-                        )
-                      : text,
-                ),
-                if (!stacked) ...[const SizedBox(width: Space.lg), control],
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-/// Drop-down that looks like the app's other controls.
-class _Dropdown<T extends Object> extends StatelessWidget {
-  const _Dropdown({
-    required this.label,
-    required this.value,
-    required this.items,
-    required this.onChanged,
-  });
-
-  /// For screen readers.
-  final String label;
-  final T value;
-  final Map<T, String> items;
-  final ValueChanged<T> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Semantics(
-      label: label,
-      child: Container(
-        // short choices line up in a column of equal boxes
-        constraints: const BoxConstraints(minWidth: 128),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(Radii.md),
-          border: Border.all(color: theme.colorScheme.outline),
-        ),
-        child: DropdownButtonHideUnderline(
-          // as wide as its longest choice, or as the row allows
-          child: IntrinsicWidth(
-            child: DropdownButton<T>(
-              isExpanded: true,
-              value: value,
-              itemHeight: null, // room for enlarged text
-              borderRadius: BorderRadius.circular(Radii.md),
-              padding: const EdgeInsets.only(left: Space.md, right: Space.sm),
-              style: theme.textTheme.bodyLarge,
-              items: [
-                for (final MapEntry(:key, value: text) in items.entries)
-                  DropdownMenuItem(
-                    value: key,
-                    child: Text(
-                      text,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              onChanged: (v) {
-                if (v != null && v != value) onChanged(v);
-              },
-            ),
+    final value = config.value;
+    final error = config.error;
+    if (config.unsupported) {
+      return const SettingsGroup(
+        children: [
+          ListTile(
+            leading: Icon(Icons.system_update_alt),
+            title: Text(ConfigUnsupported.title),
+            subtitle: Text(ConfigUnsupported.message),
           ),
-        ),
-      ),
+        ],
+      );
+    }
+    if (value == null) {
+      return SettingsGroup(
+        children: error == null
+            ? const [
+                Shimmer(
+                  child: Column(
+                    children: [SkeletonRow(), SkeletonRow(), SkeletonRow()],
+                  ),
+                ),
+              ]
+            : [
+                Padding(
+                  padding: const EdgeInsets.all(Space.lg),
+                  child: Column(
+                    children: [
+                      FormError(error.message),
+                      const SizedBox(height: Space.sm),
+                      TextButton(
+                        onPressed: onRetry,
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+      );
+    }
+    return SettingsGroup(
+      children: [
+        if (error != null) StaleBanner(onRetry: onRetry),
+        for (final group in value.groups)
+          ListTile(
+            leading: Icon(_icons[group.id] ?? Icons.tune),
+            title: Text(group.title),
+            subtitle:
+                group.description.isEmpty &&
+                    group.saved == 0 &&
+                    !group.fields.any(config.restartDue)
+                ? null
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (group.description.isNotEmpty)
+                        Text(
+                          group.description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      if (group.saved > 0 ||
+                          group.fields.any(config.restartDue))
+                        Padding(
+                          padding: const EdgeInsets.only(top: Space.xs),
+                          child: Wrap(
+                            spacing: Space.sm,
+                            runSpacing: Space.xs,
+                            children: [
+                              if (group.saved > 0)
+                                ToneChip(
+                                  '${group.saved} saved here',
+                                  tone: context.appColors.queued,
+                                  icon: Icons.check,
+                                ),
+                              if (group.fields.any(config.restartDue))
+                                ToneChip(
+                                  'Restart to apply',
+                                  tone: context.appColors.warn,
+                                  icon: Icons.restart_alt,
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => onOpen(group.id),
+          ),
+      ],
     );
   }
-}
-
-class _Spinner extends StatelessWidget {
-  const _Spinner();
-
-  @override
-  Widget build(BuildContext context) => const SizedBox(
-    width: 20,
-    height: 20,
-    child: CircularProgressIndicator(strokeWidth: 2, semanticsLabel: 'Working'),
-  );
 }
 
 /// The server at a glance: what it talks to and what it keeps track of.
@@ -900,92 +939,6 @@ class _Fact extends StatelessWidget {
               child: Align(alignment: Alignment.centerLeft, child: value),
             ),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-/// Shown instead of the settings while SETTINGS_PASSWORD hasn't been entered
-/// in this session.
-class _LockedView extends StatefulWidget {
-  const _LockedView();
-
-  @override
-  State<_LockedView> createState() => _LockedViewState();
-}
-
-class _LockedViewState extends State<_LockedView> {
-  final _password = TextEditingController();
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _password.dispose();
-    super.dispose();
-  }
-
-  Future<void> _unlock() async {
-    if (_busy) return;
-    final state = AppScope.read(context);
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await state.unlockSettings(_password.text);
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      appBar: const ContentAppBar(maxWidth: 760, title: Text('Settings')),
-      body: FormCard(
-        children: [
-          Icon(
-            Icons.lock_outline,
-            size: 40,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(height: Space.md),
-          Text(
-            'Settings are locked',
-            style: theme.textTheme.titleLarge,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: Space.xs),
-          Text(
-            'Enter the settings password. It is asked once per session.',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: Space.xl),
-          PasswordField(
-            controller: _password,
-            label: 'Settings password',
-            autofocus: true,
-            onSubmitted: _unlock,
-          ),
-          if (_error != null) ...[
-            const SizedBox(height: Space.md),
-            FormError(_error!),
-          ],
-          const SizedBox(height: Space.lg),
-          BusyButton(
-            icon: Icons.lock_open,
-            label: 'Unlock',
-            busy: _busy,
-            onPressed: _unlock,
-          ),
         ],
       ),
     );

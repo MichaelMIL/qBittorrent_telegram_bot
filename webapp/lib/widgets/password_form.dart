@@ -42,12 +42,17 @@ class PasswordField extends StatefulWidget {
     super.key,
     this.helper,
     this.autofocus = false,
+    this.autofill = true,
   });
   final TextEditingController controller;
   final String label;
   final String? helper;
   final bool autofocus;
   final VoidCallback onSubmitted;
+
+  /// Whether the browser may offer a saved password, which only makes sense
+  /// for this app's own.
+  final bool autofill;
 
   @override
   State<PasswordField> createState() => _PasswordFieldState();
@@ -61,7 +66,9 @@ class _PasswordFieldState extends State<PasswordField> {
     controller: widget.controller,
     obscureText: _hidden,
     autofocus: widget.autofocus,
-    autofillHints: const [AutofillHints.password],
+    autofillHints: widget.autofill ? const [AutofillHints.password] : null,
+    autocorrect: false,
+    enableSuggestions: false,
     textInputAction: TextInputAction.done,
     // keeps the focus, so a wrong password can be retyped straight away
     onEditingComplete: () {},

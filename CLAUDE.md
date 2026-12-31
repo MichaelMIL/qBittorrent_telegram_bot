@@ -14,7 +14,13 @@ Two front ends over one Python backend:
   `flutter build web` from that directory. Widget tests drive the real app
   against `test/fake_server.dart`, an in-process fake of the API.
 - `data/` — runtime JSON state shared by both front ends (favorites, watches,
-  series defaults, settings, the `events.json` notification feed).
+  series defaults, settings, the `events.json` notification feed) and
+  `config.json`, the configuration saved from the web app (holds secrets).
+
+Configurable values are declared in `qbit_bot/config_store.py` (saved override,
+else `.env`, else default) and must be read as `config.X` on every use. Never
+`from .config import X` them or keep a copy: it goes stale when an admin
+changes the value.
 
 Python: `.venv/bin/python`, deps in `requirements.txt`. Never commit `.env`.
 

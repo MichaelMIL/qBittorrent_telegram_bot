@@ -1,4 +1,4 @@
-"""Environment, paths, and constants. Importing this module configures logging
+"""Configuration, paths, and constants. Importing this module configures logging
 and migrates legacy data files from the project root into data/."""
 
 import logging
@@ -7,62 +7,34 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR / "data")  # override for tests
+from . import config_store
+from .config_store import BASE_DIR, DATA_DIR
 
 load_dotenv(BASE_DIR / ".env")
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()  # required by bot.py only
-ALLOWED_USER_IDS = {
-    int(x) for x in os.environ.get("ALLOWED_USER_IDS", "").split(",") if x.strip()
-}
-QBIT = dict(
-    host=os.environ.get("QBIT_HOST", "localhost"),
-    port=int(os.environ.get("QBIT_PORT", "8080")),
-    username=os.environ.get("QBIT_USERNAME", "admin"),
-    password=os.environ.get("QBIT_PASSWORD", ""),
-    VERIFY_WEBUI_CERTIFICATE=False,
-)
-
 HEBITS_URL = "https://hebits.net"
-# mutable: /cookie updates it at runtime via hebits.save_hebits_cookie
-HEBITS_COOKIE = os.environ.get("HEBITS_COOKIE", "").strip()
 
-PLEX_URL = os.environ.get("PLEX_URL", "http://localhost:32400").rstrip("/")
-PLEX_TOKEN = os.environ.get("PLEX_TOKEN", "").strip()
 
-# web app (qbit_web): served by bot.py alongside Telegram, or alone by web.py
-WEB_ENABLED = os.environ.get("WEB_ENABLED", "1").strip().lower() not in ("0", "false", "no", "")
-WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0").strip()
-WEB_PORT = int(os.environ.get("WEB_PORT", "8765"))
-# two logins for the web app: admin sees everything, user only the pages the
-# admin enables in Settings. ADMIN_PASSWORD empty = no login at all (everyone
-# is admin); WEB_PASSWORD is the old name for ADMIN_PASSWORD.
-ADMIN_PASSWORD = (
-    os.environ.get("ADMIN_PASSWORD", "").strip() or os.environ.get("WEB_PASSWORD", "").strip()
-)
-USER_PASSWORD = os.environ.get("USER_PASSWORD", "").strip()
-WEB_PASSWORD = ADMIN_PASSWORD  # backwards-compatible alias
-# second password just for the web app's Settings tab (empty = settings open)
-SETTINGS_PASSWORD = os.environ.get("SETTINGS_PASSWORD", "").strip()
-# poster cache (data/covers): re-encoded JPEGs, LRU-evicted above CACHE_MAX_MB,
-# wiped every CACHE_CLEAR_HOURS (0 = never); defaults 1 GiB / weekly
-CACHE_CLEAR_HOURS = float(os.environ.get("CACHE_CLEAR_HOURS", "168") or 0)
-CACHE_MAX_MB = float(os.environ.get("CACHE_MAX_MB", "1024") or 0)
-CACHE_MAX_WIDTH = int(os.environ.get("CACHE_MAX_WIDTH", "500"))  # px, posters
-# external agents (agent/qnap_agent.py on the Plex Mac) post reports with this
-# shared secret in an X-Agent-Token header; empty = agents disabled
-AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "").strip()
-AGENT_STALE_MINUTES = int(os.environ.get("AGENT_STALE_MINUTES", "15"))
-# NAS page behaviour, handed to the app via /api/nas: how long "Refresh now"
-# waits for the agent, how often it polls while waiting, and how often the
-# page reloads by itself
-NAS_REFRESH_TIMEOUT_SECONDS = int(os.environ.get("NAS_REFRESH_TIMEOUT_SECONDS", "45"))
-NAS_REFRESH_POLL_SECONDS = int(os.environ.get("NAS_REFRESH_POLL_SECONDS", "2"))
-NAS_PAGE_RELOAD_SECONDS = int(os.environ.get("NAS_PAGE_RELOAD_SECONDS", "60"))
-NAS_USAGE_ALERT_PERCENT = int(os.environ.get("NAS_USAGE_ALERT_PERCENT", "90"))
-NAS_DISK_TEMP_ALERT_C = int(os.environ.get("NAS_DISK_TEMP_ALERT_C", "55"))
-CACHE_JPEG_QUALITY = int(os.environ.get("CACHE_JPEG_QUALITY", "82"))
+def __getattr__(name: str):
+    """Configurable values (the keys in config_store.FIELDS) are looked up on
+    every use, so changes saved from the web app apply right away. Always write
+    `config.X`: `from .config import X` would keep a copy that goes stale."""
+    if name == "QBIT":  # keyword arguments for qbittorrentapi.Client
+        values = config_store.get_many("QBIT_HOST", "QBIT_PORT", "QBIT_USERNAME", "QBIT_PASSWORD")
+        return dict(
+            host=values["QBIT_HOST"],
+            port=values["QBIT_PORT"],
+            username=values["QBIT_USERNAME"],
+            password=values["QBIT_PASSWORD"],
+            VERIFY_WEBUI_CERTIFICATE=False,
+        )
+    if name == "ALLOWED_USER_IDS":
+        return {int(x) for x in config_store.get(name)}
+    if name in config_store.FIELDS:
+        return config_store.get(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 WEB_BUILD_DIR = BASE_DIR / "webapp" / "build" / "web"
 
 PAGE_SIZE = 8
@@ -114,3 +86,8 @@ logging.basicConfig(
     format="%(asctime)s %(name)s %(levelname)s %(message)s", level=logging.INFO
 )
 logging.getLogger("httpx").setLevel(logging.WARNING)
+
+try:
+    config_store.mark_started()
+except config_store.ConfigFileError as e:
+    raise SystemExit(str(e)) from None

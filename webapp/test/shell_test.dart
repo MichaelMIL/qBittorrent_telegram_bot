@@ -234,6 +234,7 @@ void main() {
     state.api.settingsToken = 'stale';
     await openPage(tester, 'Settings');
     await settle(tester);
+    await reveal(tester, find.text('Auto-scan Plex after downloads'));
     await tester.tap(find.text('Auto-scan Plex after downloads'));
     await settle(tester);
     expectVisible(find.text('Settings are locked'));

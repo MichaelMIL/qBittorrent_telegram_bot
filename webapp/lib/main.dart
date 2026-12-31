@@ -287,7 +287,14 @@ class _ShellState extends State<Shell> {
   void _closeDetails() =>
       _navigator.currentState?.popUntil((route) => route.isFirst);
 
-  void _open(_Destination d) {
+  /// Whether a page with unsaved changes lets go of them.
+  Future<bool> _mayLeave() async =>
+      await AppScope.read(context).leaveGuard?.call() ?? true;
+
+  Future<void> _open(_Destination d) async {
+    if (AppScope.read(context).leaveGuard != null) {
+      if (!await _mayLeave() || !mounted) return;
+    }
     _closeDetails();
     if (d.page == _page) return;
     setState(() {
@@ -301,7 +308,10 @@ class _ShellState extends State<Shell> {
   void _goTo(String label) {
     final state = AppScope.read(context);
     for (final d in _destinations) {
-      if (d.label == label && state.can(d.page)) return _open(d);
+      if (d.label == label && state.can(d.page)) {
+        unawaited(_open(d));
+        return;
+      }
     }
   }
 
@@ -347,10 +357,15 @@ class _ShellState extends State<Shell> {
     );
     if (!mounted || choice == null) return;
     if (choice is _Destination) {
-      _open(choice);
+      await _open(choice);
     } else {
-      await state.logout();
+      await _logout();
     }
+  }
+
+  Future<void> _logout() async {
+    final state = AppScope.read(context);
+    if (await _mayLeave()) await state.logout();
   }
 
   @override
@@ -608,12 +623,12 @@ class _ShellState extends State<Shell> {
                       ),
                       icon: const Icon(Icons.logout, size: 20),
                       label: Text(leave),
-                      onPressed: state.logout,
+                      onPressed: _logout,
                     )
                   : IconButton(
                       tooltip: leave,
                       icon: const Icon(Icons.logout, size: 20),
-                      onPressed: state.logout,
+                      onPressed: _logout,
                     ),
             ),
           ],

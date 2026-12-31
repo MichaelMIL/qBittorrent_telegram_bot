@@ -170,7 +170,7 @@ def test_error_messages(server, api):
 
 
 def test_unreachable(server, api, monkeypatch):
-    monkeypatch.setitem(config.QBIT, "port", 1)
+    monkeypatch.setenv("QBIT_PORT", "1")
     res = api.get("/api/torrents")
     assert (res.status_code, "Can't reach" in res.json()["detail"]) == (503, True)
 

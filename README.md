@@ -94,7 +94,8 @@ bot.py                 entry point: Telegram bot + web app (python bot.py)
 web.py                 entry point: web app only, no Telegram (python web.py)
 hebits_cookie.py       standalone cookie-capture helper
 qbit_bot/
-  config.py            env, paths, constants
+  config.py            paths, constants, access to the configuration
+  config_store.py      every configurable value: default, .env, saved override
   utils.py             formatting, episode parsing, info-hash
   storage.py           JSON stores: history, favorites, settings, snapshot
   qbit.py              qBittorrent client + live status decoration
@@ -108,6 +109,8 @@ qbit_bot/
   main.py              application wiring (starts the web server too)
 qbit_web/
   api.py               FastAPI JSON API over the qbit_bot services
+  config_api.py        /api/config: the configuration, for the Settings page
+  origins.py           which web pages and host names may use the API
   server.py            app factory; runs inside the bot's loop or standalone
 tests/                 backend tests against a fake qBittorrent 4.6 / 5.1 / 5.3
                        (pip install pytest httpx && python -m pytest tests)
@@ -116,7 +119,9 @@ update_web.py          downloads the latest built web app into webapp/build/web
 data/                  runtime state (git-ignored): history.json,
                        favorites.json, qbit_cache.json, bot_settings.json,
                        watch.json, series_defaults.json, notified.json,
-                       events.json (notification feed shown in the web app)
+                       events.json (notification feed shown in the web app),
+                       config.json (configuration saved from the web app),
+                       token.key (random key behind the login tokens)
 ```
 
 ## Setup
@@ -149,7 +154,10 @@ cp .env.example .env   # fill in token, user ID, qBittorrent host/credentials
 python bot.py
 ```
 
-The bot refuses to start with an empty `ALLOWED_USER_IDS`.
+The bot refuses to start with an empty `ALLOWED_USER_IDS`, or when another
+program (usually a second copy of the bot) already uses the web app's port.
+Once it runs, everything in `.env` can also be changed in the web app, see
+[Configuration](#configuration).
 
 Works with qBittorrent 4.6 through 5.3. When you update qBittorrent, run
 `pip install -U -r requirements.txt` and restart the bot: qBittorrent 5.2
@@ -163,10 +171,13 @@ session cookie (the same approach Jackett uses). Two ways to set it:
 
 - **Automatic:** `pip install browser_cookie3 && python hebits_cookie.py` on
   the machine where you're logged in to hebits.net — it finds the cookie,
-  validates the session (prints your username), and writes it to `.env`
+  validates the session (prints your username), and saves it to
+  `data/config.json`, where a running bot picks it up right away. Run it in the
+  bot's own folder
 - **From Telegram:** copy the `Cookie` request header from DevTools → Network
   and send `/cookie <paste>` — the bot validates it, saves it without a
   restart, and deletes your message so the cookie doesn't linger in chat
+- **From the web app:** Settings → HeBits
 
 `/cookie` with no arguments (or the button in `/settings`) checks whether the
 session is still valid. Tick *keep me logged in* on the site so it lasts;
@@ -174,7 +185,7 @@ when it expires, error messages say so explicitly.
 
 ### 5. Plex (optional, for library scans)
 
-Set `PLEX_URL` in `.env` (default `http://localhost:32400`). For auth, pick
+Set `PLEX_URL` in `.env` or the web app (default `http://localhost:32400`). For auth, pick
 one:
 
 - **No token (recommended for LAN):** leave `PLEX_TOKEN` empty and add the
@@ -221,17 +232,80 @@ home screen — it's a PWA). Two logins share the one password field:
 app — only the pages the admin enables in Settings → *User access* (by default
 New, Search and adding; Library, Favorites, Activity and Plex are off and
 Settings is never shown). The server enforces the same rules on its API. The
-login is remembered on the device; the small ⏏ Disconnect button (New tab's
+login is remembered on the device (after updating from a version without
+`data/token.key`, everyone has to log in once more); the small ⏏ Disconnect button (New tab's
 app bar, or the bottom of the rail) forgets it. `WEB_HOST`, `WEB_PORT` and `WEB_ENABLED=0` (to
 turn the server off in `bot.py`) are in `.env.example`, as are
 `SETTINGS_PASSWORD` (locks the Settings tab behind a second password) and
 `CACHE_CLEAR_HOURS` / `CACHE_MAX_MB` (posters are cached on disk in
 `data/covers` as small JPEGs; the cache is capped at 1 GiB and wiped weekly by
-default; the Settings tab has a Clear cache button too). The startup log
+default; the Settings tab has a Clear cache button too). All of these can be
+changed in the Settings tab as well. The startup log
 prints the reachable URLs. Interactive API docs: `/api/docs`.
 
 Don't run `bot.py` and `web.py` at the same time — both run the background
 jobs, so you'd get double notifications and double auto-adds.
+
+## Configuration
+
+Every setting can be changed in the web app, on the admin's Settings page. A
+value comes from the first of these that has one:
+
+1. what was saved in the web app, in `data/config.json`
+2. the environment or `.env`
+3. the built-in default
+
+Resetting a setting in the web app removes the saved value, so `.env` or the
+default counts again. `.env` itself is never changed. If editing `.env` seems to
+do nothing, the setting has a saved value.
+
+`data/config.json` holds passwords, so only the user running the bot can read
+it; keep it out of backups you share. The web app never shows a saved password
+or token, only whether one is set. That doesn't make them secret from an admin:
+whoever may change the settings can point the app at a server of their own,
+which then receives the qBittorrent or Plex login. Saving one as empty means
+"none", even if `.env` has one.
+
+Changes apply right away, except for these, which need a restart: `BOT_TOKEN`,
+`WEB_ENABLED`, `WEB_HOST` and `WEB_PORT`. The Settings page says when a restart
+is due.
+
+- **Passwords.** Changing one logs out everyone who used the old one; the admin
+  who makes the change stays logged in.
+- **Without an admin password** there is no login. Everyone on your network can
+  search and download with your HeBits account, add, pause and delete torrents
+  (files included), start Plex scans, change the intervals and other choices on
+  the Settings page, replace the HeBits cookie, and see addresses and user names
+  in the configuration (not the passwords). They can also set the first password and so lock you out, see
+  below. The configuration itself only accepts passwords until there is an admin
+  password (or a `SETTINGS_PASSWORD`); the rest can be set in `.env`. In this
+  mode the app has to be opened by the server's IP address or a local name
+  (`mac`, `mac.local`, `.lan`, `.home.arpa`), and pages from other addresses
+  can't use the API, so neither a website you visit nor a copy of the app served
+  elsewhere gets in. All of this is lifted by setting an admin password.
+- **Locked out?** Remove `ADMIN_PASSWORD` or `SETTINGS_PASSWORD` from
+  `data/config.json`, or, to drop everything saved in the web app, delete the
+  file and restart: while the bot runs, it keeps what a missing or damaged file
+  said before. Editing the file also helps with a `BOT_TOKEN` or `WEB_ENABLED`
+  that keeps the web app from starting. If the file is damaged the bot doesn't
+  start, rather than run without your admin password, and a running one refuses
+  to save until the file is fixed.
+- **Listen address.** `WEB_HOST` has to be an IP address or `localhost` when set
+  in the web app.
+- **HeBits cookie.** It is tried before it is saved, and refused if HeBits
+  doesn't accept it or can't be reached.
+- **NAS connection.** The address and login of the QNAP are set here too and
+  passed on to the [QNAP agent](#qnap-agent).
+
+The API is `GET` / `PATCH /api/config` and `POST /api/config/test` (tries the
+saved qBittorrent, Plex or HeBits settings); see `/api/docs`. `PATCH` takes
+`{"values": {KEY: value}}`, where `null` resets a setting, and answers with the
+new configuration. Login tokens depend on the passwords, so when one of those
+changed the answer also has a `session` for the caller to go on with:
+`session.token` if the admin password changed, `session.settings_token` if the
+settings password did. An empty string means that none is needed anymore. Tokens
+go in the `Authorization: Bearer` header; only `/api/cover` also takes
+`?token=`, because `<img>` can't send headers.
 
 ## Web app
 
@@ -244,30 +318,72 @@ jobs, so you'd get double notifications and double auto-adds.
 | 🔔 Activity | the notification feed: new episodes (tap a release to add it), auto-adds, completion pings (with **Scan Plex now**), stuck / error alerts, Plex scans. Unread count on the tab; swipe to dismiss |
 | 🎞 Plex | libraries with one-tap scans and live "scanning…" state (top-level on wide screens, under Settings / Library on phones) |
 | 🗄 NAS | disk health, temperatures and volume usage of the QNAP, reported by a small agent that runs on the machine next to it (see [QNAP agent](#qnap-agent)). Alerts for a bad disk, a hot disk, a full volume or a silent agent go to Telegram and the Activity feed |
-| ⚙️ Settings | status, poster cache (posters are re-encoded small and kept on disk under `data/covers`, capped at 1 GiB with oldest-first eviction, wiped weekly; size, schedule and a **Clear cache** button), the four intervals, auto-scan toggle, category → Plex library map, refresh / check / validate cookie / update cookie, log out. With `SETTINGS_PASSWORD` set in `.env` the tab is locked behind that second password (asked once per session; the server also refuses settings changes, cookie updates and cache clears without it) |
+| ⚙️ Settings | status, poster cache (posters are re-encoded small and kept on disk under `data/covers`, capped at 1 GiB with oldest-first eviction, wiped weekly; size, schedule and a **Clear cache** button), the four intervals, auto-scan toggle, category → Plex library map, refresh / check / validate cookie / update cookie, log out, and the whole [configuration](#configuration): qBittorrent, HeBits, Plex, Telegram, passwords, cache, NAS. With `SETTINGS_PASSWORD` set the tab is locked behind that second password (asked once per session; the server also refuses settings changes, cookie updates and cache clears without it) |
 
 Development: `cd webapp && flutter run -d chrome` starts the app on a dev
-server; on the connect screen point it at the backend URL (CORS is open).
+server; on the connect screen point it at the backend URL. Pages on localhost
+may always use the API, pages from other addresses only if the backend has an
+admin password.
 `flutter test` runs the widget tests against an in-process fake API.
 
 ## QNAP agent
 
 The NAS page is fed by `agent/qnap_agent.py`, which runs on a machine that can
 reach the QNAP's web UI (the Plex Mac), logs in with a user + password, and
-posts a report every `INTERVAL_SECONDS` (5 min) to the web app — or immediately when you press **Refresh now** on the NAS page: between reports the agent checks in every `CHECKIN_SECONDS` (5 s) and reports at once when a refresh was requested. How long the page waits for that answer, how often it polls meanwhile and how often it reloads by itself are `NAS_REFRESH_TIMEOUT_SECONDS`, `NAS_REFRESH_POLL_SECONDS` and `NAS_PAGE_RELOAD_SECONDS` in the server's `.env`; timeouts on the agent side are `QNAP_TIMEOUT_SECONDS` and `HTTP_TIMEOUT_SECONDS` in its `.env`. On the server side set the same
-random `AGENT_TOKEN` in `.env` (plus, optionally, `NAS_USAGE_ALERT_PERCENT`,
-`NAS_DISK_TEMP_ALERT_C`, `AGENT_STALE_MINUTES`) and restart the bot.
+posts a report every 5 minutes to the web app, or immediately when you press
+**Refresh now** on the NAS page: between reports the agent checks in every few
+seconds and reports at once when a refresh was requested.
 
-On the Mac, from a clone of this repo:
+**On the server**, set `AGENT_TOKEN` to a long random string, in the web app
+(Settings → NAS page and alerts) or in `.env`. The alert thresholds and the
+page's timings are there too.
+
+**On the Mac**, from a clone of this repo:
 
 ```bash
-cp agent/.env.example agent/.env   # QNAP_HOST/USER/PASSWORD, WEBAPP_URL, AGENT_TOKEN
-agent/install_mac.sh               # copies to ~/qnap-agent, venv, test report, launchd job
+agent/install_mac.sh   # copies the agent to ~/qnap-agent and creates its .env
+# fill in WEBAPP_URL and the same AGENT_TOKEN in ~/qnap-agent/.env, then again:
+agent/install_mac.sh   # test report, launchd job
 ```
+
+**Then in the web app**, under Settings → NAS connection, enter the QNAP's
+address, user and password. The agent gets them with its next check-in and
+reports right away.
+
+### Changing the NAS address
+
+Change it in Settings → NAS connection. Nothing needs to be touched on the Mac.
+
+### What is set where
+
+The agent's own `.env` (`~/qnap-agent/.env`) only has to hold `WEBAPP_URL`,
+`AGENT_TOKEN` and `AGENT_NAME`. If you change `AGENT_TOKEN` or the web app's port
+in Settings, change it there too and restart the agent. Changing the token asks
+for the NAS password again, because whoever has the token can get it. The rest (`QNAP_HOST`,
+`QNAP_PORT`, `QNAP_SSL`, `QNAP_USER`, `QNAP_PASSWORD`, `INTERVAL_SECONDS`,
+`CHECKIN_SECONDS`, `QNAP_TIMEOUT_SECONDS`, `HTTP_TIMEOUT_SECONDS`) comes from the
+web app. A value that isn't set in the web app is taken from the agent's `.env`,
+so an existing installation keeps working as it is. The settings go to every
+agent that checks in; they are meant for one NAS.
+
+`QNAP_SSL` only decides whether the certificate is verified. To connect over
+HTTPS, start the address with `https://`.
+
+The QNAP password travels from the web app to the agent over plain HTTP (when the
+agent starts and when a setting changes), and anyone who has the agent token can
+ask for it. Use this on a network you trust,
+make the token long, and give the agent a read-only QNAP user.
+
+An agent installed before settings came from the web app keeps reporting, but
+ignores them. Update it once: `git pull`, then run `agent/install_mac.sh` again.
+Also delete its old log, `rm /tmp/qnap-agent.log`: earlier versions could write
+the QNAP login into it when the NAS didn't answer.
 
 `install_mac.sh` sends one test report before installing, then registers a
 launchd job that starts at login and restarts on failure (log:
-`/tmp/qnap-agent.log`). Re-run it to update; `--uninstall` removes the job;
+`/tmp/qnap-agent.log`). It installs even if the NAS can't be read yet, since the
+connection can be corrected in the web app, but not if the web app can't be
+reached. `--uninstall` removes the job;
 `--daemon` installs it system-wide (`sudo`) so it runs at boot without a login
 — handy if the Mac sits at the login screen after a reboot. Manual alternative:
 `python qnap_agent.py --once` prints the report it would send.

@@ -4,17 +4,23 @@
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
+import secrets
+from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any
 
 import qbittorrentapi
 import requests
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from qbit_bot import config
+from qbit_bot import config, config_store
 from qbit_bot.config import (
     INTERVAL_CHOICES,
     QBIT_CACHE_PATH,
@@ -77,8 +83,47 @@ log = logging.getLogger("qbit-web")
 ADMIN, USER = "admin", "user"
 
 
-def _token_for(secret: str) -> str:
-    return hashlib.sha256(f"qbit-web:{secret}".encode()).hexdigest()
+TOKEN_KEY_PATH = config.DATA_DIR / "token.key"
+
+
+@lru_cache(maxsize=None)
+def _token_key() -> bytes:
+    """Random per installation, so a token that leaks can't be used to guess
+    the password behind it. Losing the file only logs everyone out."""
+    try:
+        key = TOKEN_KEY_PATH.read_bytes()
+        if len(key) == 32:
+            return key
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("can't read %s (%s): everyone has to log in again", TOKEN_KEY_PATH, e.strerror)
+    key = secrets.token_bytes(32)
+    try:
+        config_store.write_private(TOKEN_KEY_PATH, key)
+    except OSError as e:
+        log.warning("can't save %s (%s): logins end when the bot restarts", TOKEN_KEY_PATH, e.strerror)
+    return key
+
+
+def keyed_hash(text: str) -> str:
+    # surrogatepass: environment variables that aren't UTF-8 contain surrogates
+    return hmac.new(_token_key(), text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
+
+
+def _token_for(role: str, password: str) -> str:
+    """The session token for a password; empty when none is needed."""
+    return keyed_hash(f"{role}:{password}") if password else ""
+
+
+def _same(a: str, b: str) -> bool:
+    """Constant-time comparison (compare_digest takes no non-ASCII strings)."""
+    return hmac.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
+
+
+def admin_token() -> str:
+    """What an admin login returns; empty when there is no login."""
+    return _token_for(ADMIN, config.ADMIN_PASSWORD)
 
 
 def auth_required() -> bool:
@@ -87,11 +132,12 @@ def auth_required() -> bool:
 
 def _role_tokens() -> dict[str, str]:
     """token -> role for every configured login."""
+    passwords = config_store.get_many("ADMIN_PASSWORD", "USER_PASSWORD")
     tokens = {}
-    if config.ADMIN_PASSWORD:
-        tokens[_token_for(f"admin:{config.ADMIN_PASSWORD}")] = ADMIN
-        if config.USER_PASSWORD:
-            tokens[_token_for(f"user:{config.USER_PASSWORD}")] = USER
+    if admin := passwords["ADMIN_PASSWORD"]:
+        tokens[_token_for(ADMIN, admin)] = ADMIN
+        if user := passwords["USER_PASSWORD"]:
+            tokens[_token_for(USER, user)] = USER
     return tokens
 
 
@@ -99,7 +145,7 @@ def role_of(token: str | None) -> str | None:
     if not token:
         return None
     for known, role in _role_tokens().items():
-        if hmac.compare_digest(token, known):
+        if _same(token, known):
             return role
     return None
 
@@ -134,14 +180,19 @@ def _user_may(path: str, pages: dict) -> bool:
     )
 
 
-async def require_auth(request: Request, token: str | None = Query(default=None)) -> str:
-    """Bearer token (or ?token= for <img> URLs). Returns the role; for user
-    logins also enforces the admin's page permissions. Without
+async def require_auth(request: Request) -> str:
+    """Bearer token (or ?token= on /api/cover, because <img> can't send
+    headers; nowhere else, URLs end up in logs and histories). Returns the
+    role; for user logins also enforces the admin's page permissions. Without
     ADMIN_PASSWORD everyone is admin."""
     if not auth_required():
         return ADMIN
     header = request.headers.get("authorization", "")
-    supplied = header[7:] if header.lower().startswith("bearer ") else token
+    supplied = None
+    if header.lower().startswith("bearer "):
+        supplied = header[7:]
+    elif request.url.path == "/api/cover":
+        supplied = request.query_params.get("token")
     role = role_of(supplied)
     if role is None:
         raise HTTPException(401, "Not authorized")
@@ -160,17 +211,24 @@ def settings_locked() -> bool:
     return bool(config.SETTINGS_PASSWORD)
 
 
-def _settings_token() -> str:
-    return _token_for(f"settings:{config.SETTINGS_PASSWORD}")
+def settings_token() -> str:
+    """What unlocking the settings returns; empty when they aren't locked."""
+    return _token_for("settings", config.SETTINGS_PASSWORD)
+
+
+def locked_open() -> bool:
+    """No password of any kind: everyone who can reach the server is an admin.
+    /api/config then only takes passwords, see config_api."""
+    return not any(config_store.get_many("ADMIN_PASSWORD", "SETTINGS_PASSWORD").values())
 
 
 async def require_settings(request: Request, role: str = Depends(require_admin)):
     """Settings changes: admin role, plus the optional SETTINGS_PASSWORD second
     factor (an X-Settings-Token header from POST /api/settings/unlock)."""
-    if not settings_locked():
+    expected = settings_token()
+    if not expected:
         return
-    supplied = request.headers.get("x-settings-token", "")
-    if not supplied or not hmac.compare_digest(supplied, _settings_token()):
+    if not _same(request.headers.get("x-settings-token", ""), expected):
         raise HTTPException(403, "Settings are locked — enter the settings password")
 
 
@@ -188,31 +246,69 @@ async def auth_info():
     }
 
 
+class LoginThrottle:
+    """Slows password guessing down; one per app. Wrong passwords are answered
+    one at a time, so asking in parallel doesn't help. The right one is
+    answered at once, which would still give away a flood of guesses, so a
+    client with too many answers outstanding isn't listened to at all."""
+
+    DELAY = 0.5
+    MAX_WAITING = 10  # per client address
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._waiting: Counter[str] = Counter()
+
+    def admit(self, request: Request) -> None:
+        if self._waiting[self._client(request)] >= self.MAX_WAITING:
+            raise HTTPException(429, "Too many wrong passwords. Try again in a few seconds.")
+
+    async def fail(self, request: Request, message: str) -> None:
+        client = self._client(request)
+        self._waiting[client] += 1
+        try:
+            async with self._lock:
+                await asyncio.sleep(self.DELAY)
+        finally:
+            self._waiting[client] -= 1
+            self._waiting += Counter()  # drops the zeros
+        raise HTTPException(401, message)
+
+    @staticmethod
+    def _client(request: Request) -> str:
+        return request.client.host if request.client else ""
+
+
 class LoginBody(BaseModel):
     password: str
 
 
 @public.post("/login")
-async def login(body: LoginBody):
+async def login(body: LoginBody, request: Request):
     """One password field, two roles: the admin password or the user password."""
-    if not auth_required():
+    passwords = config_store.get_many("ADMIN_PASSWORD", "USER_PASSWORD")
+    admin, user = passwords["ADMIN_PASSWORD"], passwords["USER_PASSWORD"]
+    if not admin:
         return {"token": "", "role": ADMIN}
-    if hmac.compare_digest(body.password, config.ADMIN_PASSWORD):
-        return {"token": _token_for(f"admin:{config.ADMIN_PASSWORD}"), "role": ADMIN}
-    if config.USER_PASSWORD and hmac.compare_digest(body.password, config.USER_PASSWORD):
-        return {"token": _token_for(f"user:{config.USER_PASSWORD}"), "role": USER}
-    await asyncio.sleep(0.5)  # slow down guessing
-    raise HTTPException(401, "Wrong password")
+    throttle: LoginThrottle = request.app.state.login_throttle
+    throttle.admit(request)
+    if _same(body.password, admin):
+        return {"token": _token_for(ADMIN, admin), "role": ADMIN}
+    if user and _same(body.password, user):
+        return {"token": _token_for(USER, user), "role": USER}
+    await throttle.fail(request, "Wrong password")
 
 
 @router.post("/settings/unlock", dependencies=[Depends(require_admin)])
-async def settings_unlock(body: LoginBody):
-    if not settings_locked():
+async def settings_unlock(body: LoginBody, request: Request):
+    password = config.SETTINGS_PASSWORD
+    if not password:
         return {"token": ""}
-    if not hmac.compare_digest(body.password, config.SETTINGS_PASSWORD):
-        await asyncio.sleep(0.5)
-        raise HTTPException(401, "Wrong settings password")
-    return {"token": _settings_token()}
+    throttle: LoginThrottle = request.app.state.login_throttle
+    throttle.admit(request)
+    if not _same(body.password, password):
+        await throttle.fail(request, "Wrong settings password")
+    return {"token": _token_for("settings", password)}
 
 
 # ------------------------------------------------------------------ helpers
@@ -289,10 +385,8 @@ def _create_category(name: str) -> None:
 
 @router.get("/status")
 async def status(role: str = Depends(require_auth)):
-    settings = load_settings()
+    settings, qbit = load_settings(), config.QBIT
     try:
-        import json
-
         with open(QBIT_CACHE_PATH) as f:
             cache = json.load(f)
         snapshot = {
@@ -310,8 +404,8 @@ async def status(role: str = Depends(require_auth)):
         "cookie_configured": bool(config.HEBITS_COOKIE),
         "plex_url": config.PLEX_URL,
         "plex_auth": "token" if config.PLEX_TOKEN else "lan",
-        "qbit": f"{config.QBIT['host']}:{config.QBIT['port']}",
-        "telegram": bool(config.BOT_TOKEN),
+        "qbit": f"{qbit['host']}:{qbit['port']}",
+        "telegram": bool(config_store.started_with("BOT_TOKEN")),
         "settings": settings,
         "unread_events": sum(1 for e in load_events() if not e.get("read")),
         "cache": covers.stats(),
@@ -319,6 +413,7 @@ async def status(role: str = Depends(require_auth)):
         "role": role,
         "user_pages": user_pages(),
         "user_login": bool(config.ADMIN_PASSWORD and config.USER_PASSWORD),
+        "restart_pending": config_store.restart_pending(),
     }
 
 
@@ -965,19 +1060,26 @@ async def agent_report(name: str, body: AgentReport, request: Request):
 
 
 def _check_agent_token(request: Request) -> None:
-    if not config.AGENT_TOKEN:
-        raise HTTPException(503, "Agents are disabled — set AGENT_TOKEN in .env")
-    supplied = request.headers.get("x-agent-token", "")
-    if not supplied or not hmac.compare_digest(supplied, config.AGENT_TOKEN):
+    expected = config.AGENT_TOKEN
+    if not expected:
+        raise HTTPException(503, "Agents are disabled — set AGENT_TOKEN in Settings or .env")
+    if not _same(request.headers.get("x-agent-token", ""), expected):
         raise HTTPException(401, "Bad agent token")
 
 
 @public.get("/agents/{name}/poll")
 async def agent_poll(name: str, request: Request):
     """Agents call this between reports; `refresh: true` means someone
-    pressed Refresh in the app and a report should be sent right away."""
+    pressed Refresh in the app and a report should be sent right away.
+    `config` holds the agent settings made on this side, which win over the
+    agent's own .env (agents from before this ignore it). It includes the NAS
+    password, so it is left out when the agent already has this
+    `config_version`, which it says in the X-Agent-Config header."""
     _check_agent_token(request)
-    return {"refresh": take_agent_refresh(name.strip().lower())}
+    settings = agents.agent_config()
+    version = keyed_hash("agent-config:" + json.dumps(settings, sort_keys=True))[:16]
+    out = {"refresh": take_agent_refresh(name.strip().lower()), "config_version": version}
+    return out if request.headers.get("x-agent-config") == version else out | {"config": settings}
 
 
 @router.post("/nas/refresh")
@@ -1010,7 +1112,25 @@ async def nas():
 
 # ------------------------------------------------------------------ errors
 
+# FastAPI's validation errors repeat what was sent, here a password or cookie
+_SECRET_BODIES = ("/api/login", "/api/settings/unlock", "/api/cookie")
+
+
 def install_error_handlers(app) -> None:
+    @app.exception_handler(RequestValidationError)
+    async def _validation(request, exc):
+        if request.url.path in _SECRET_BODIES:
+            exc = RequestValidationError([{k: v for k, v in e.items() if k != "input"} for e in exc.errors()])
+        return await request_validation_exception_handler(request, exc)
+
+    @app.exception_handler(config_store.ConfigFileError)
+    async def _config_file(_, exc):
+        return _err(409, f"Couldn't save the settings. {exc}")
+
+    @app.exception_handler(config_store.InvalidConfig)
+    async def _invalid(_, exc):
+        return _err(400, " ".join(exc.errors.values()))
+
     @app.exception_handler(HebitsError)
     async def _hebits(_, exc):
         return _err(502, str(exc))

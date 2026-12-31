@@ -62,6 +62,11 @@ class FakeQbittorrent:
         self.sessions.append(sid)
         if action == "app/webapiVersion":
             return 200, WEB_API[self.version], {}
+        if action == "app/version":
+            return 200, f"v{self.version}.0", {}
+        if action == "auth/logout":
+            self.sessions.remove(sid)
+            return *self._done(), {}
         fn = getattr(self, "_" + action.replace("torrents/", ""), None)
         if not action.startswith("torrents/") or fn is None:
             return 404, "Not Found", {}

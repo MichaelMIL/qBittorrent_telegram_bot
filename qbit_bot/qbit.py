@@ -1,11 +1,12 @@
 """qBittorrent client access and live status decoration of search results."""
 
+import contextlib
 import logging
 import threading
 
 import qbittorrentapi
 
-from .config import QBIT
+from . import config
 from .storage import load_history, load_qbit_cache, save_qbit_cache
 from .utils import normalize_name
 
@@ -21,14 +22,28 @@ def qb() -> qbittorrentapi.Client:
     and 5.3+ keeps only 15 of them, dropping the least recently used (such as
     the user's own Web UI tab). One client per thread because a client replaces
     its HTTP session when it logs in again, which it does by itself once
-    qBittorrent has dropped the session.
+    qBittorrent has dropped the session. It is replaced as soon as the
+    connection settings differ from the ones it was made with.
     """
-    client = getattr(_local, "client", None)
-    if client is None:
-        client = qbittorrentapi.Client(**QBIT)
+    settings = config.QBIT
+    client, made_with = getattr(_local, "client", (None, None))
+    if client is None or made_with != settings:
+        client = qbittorrentapi.Client(**settings)
         client.auth_log_in()
-        _local.client = client
+        _local.client = client, settings
     return client
+
+
+def check_connection(settings: dict) -> str:
+    """Log in with these settings (as in config.QBIT) on a client of its own and
+    describe what answered. Raises qbittorrentapi's exceptions."""
+    client = qbittorrentapi.Client(**settings, REQUESTS_ARGS={"timeout": 10})
+    client.auth_log_in()
+    try:
+        return f"qBittorrent {client.app_version()} (Web API {client.app_web_api_version()})"
+    finally:  # don't leave a session behind, qBittorrent keeps only a few
+        with contextlib.suppress(qbittorrentapi.exceptions.APIError):
+            client.auth_log_out()
 
 
 class TorrentRejected(Exception):

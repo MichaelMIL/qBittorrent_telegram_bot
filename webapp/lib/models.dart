@@ -446,6 +446,232 @@ class AppSettings {
   final Map<String, String> plexMap;
 }
 
+// ------------------------------------------------------- server configuration
+
+/// How a configuration value is edited.
+enum ConfigType { text, secret, integer, decimal, toggle, choice, list }
+
+/// Where a configuration value comes from.
+enum ConfigSource {
+  /// Built into the server.
+  builtIn,
+
+  /// The server's .env file or environment.
+  env,
+
+  /// Set from this app; wins over .env.
+  saved,
+}
+
+/// One of the values a [ConfigType.choice] field may have.
+class ConfigChoice {
+  ConfigChoice.fromJson(Json j)
+    : value = j['value'],
+      label = _str(j['label'] ?? j['value']);
+  final Object? value;
+  final String label;
+}
+
+/// One configurable value, described well enough to build its editor.
+class ConfigField {
+  ConfigField.fromJson(Json j)
+    : key = _str(j['key']),
+      label = _str(j['label']).isEmpty ? _str(j['key']) : _str(j['label']),
+      help = _str(j['help']),
+      value = j['value'],
+      isSet = j['is_set'] == true,
+      defaultValue = j['default'],
+      min = j['min'] is num ? j['min'] as num : null,
+      max = j['max'] is num ? j['max'] as num : null,
+      unit = _str(j['unit']),
+      placeholder = _str(j['placeholder']),
+      restart = j['restart'] == true,
+      resetSource = switch (j['reset_source']) {
+        'env' => ConfigSource.env,
+        'default' => ConfigSource.builtIn,
+        _ => null,
+      },
+      resetValue = j['reset_value'],
+      hasResetValue = j.containsKey('reset_value'),
+      resetIsSet = j['reset_is_set'] is bool ? j['reset_is_set'] as bool : null,
+      restartPending = j['restart_pending'] is bool
+          ? j['restart_pending'] as bool
+          : null,
+      setOnAgent = j['set_on_agent'] == true,
+      choices = [
+        for (final c in jsonList(j['choices'])) ConfigChoice.fromJson(c),
+      ],
+      source = switch (j['source']) {
+        'saved' => ConfigSource.saved,
+        'env' => ConfigSource.env,
+        _ => ConfigSource.builtIn,
+      },
+      type = switch (j['type']) {
+        'secret' => ConfigType.secret,
+        'int' => ConfigType.integer,
+        'float' => ConfigType.decimal,
+        'bool' => ConfigType.toggle,
+        'choice' when jsonList(j['choices']).isNotEmpty => ConfigType.choice,
+        'list' => ConfigType.list,
+        // also whatever a newer server comes up with
+        _ => ConfigType.text,
+      };
+
+  final String key;
+  final String label;
+  final String help;
+  final ConfigType type;
+
+  /// The value in use. Always null for a secret: those are write-only, all the
+  /// server tells is [isSet].
+  final Object? value;
+  final bool isSet;
+
+  /// What the server falls back to without a saved or .env value; null when it
+  /// didn't say.
+  final Object? defaultValue;
+  final ConfigSource source;
+
+  /// Only read when the bot starts.
+  final bool restart;
+
+  /// Where the value comes from once taken back ([ConfigSource.env] or
+  /// [ConfigSource.builtIn]); null when the server didn't say.
+  final ConfigSource? resetSource;
+
+  /// What the value is then. Never sent for a secret, and only meaningful when
+  /// [hasResetValue].
+  final Object? resetValue;
+  final bool hasResetValue;
+
+  /// Whether a secret is set once taken back; null when the server didn't say.
+  final bool? resetIsSet;
+
+  /// Whether this value waits for a restart; null when the server didn't say.
+  final bool? restartPending;
+
+  /// The NAS agent's own .env has a value for this, which counts wherever the
+  /// server has none of its own ([ConfigSource.builtIn]).
+  final bool setOnAgent;
+  final num? min;
+  final num? max;
+
+  /// Short suffix such as 's' or 'MB'; may be empty.
+  final String unit;
+  final String placeholder;
+  final List<ConfigChoice> choices;
+
+  bool get isNumber => type == ConfigType.integer || type == ConfigType.decimal;
+
+  /// [value] as typed into a text field.
+  String get text => _plain(value);
+
+  /// [value] of a [ConfigType.list].
+  List<String> get items => stringList(value);
+
+  /// [defaultValue] for reading ('8080', '15 min', 'on'), or null when there
+  /// is none worth naming.
+  String? get defaultText {
+    final v = defaultValue;
+    if (v == null) return null;
+    final text = _describe(v);
+    return text.isEmpty ? null : text;
+  }
+
+  /// What taking the value back leads to ('the .env value: 8080', 'not set'),
+  /// or null when the server didn't say.
+  String? get resetText {
+    final from = resetSource;
+    if (from == ConfigSource.builtIn && setOnAgent) {
+      return "the value in the agent's .env";
+    }
+    if (type == ConfigType.secret) {
+      if (resetIsSet == false) return 'not set';
+      if (resetIsSet == null || from == null) return null;
+      if (from != ConfigSource.env) return 'the default';
+      final noun = key.endsWith('PASSWORD') ? 'password' : 'value';
+      return 'the $noun in .env';
+    }
+    if (from == null || !hasResetValue) return null;
+    final v = resetValue;
+    final text = v == null ? '' : _describe(v);
+    if (from == ConfigSource.env) {
+      return 'the .env value: ${text.isEmpty ? 'empty' : text}';
+    }
+    return text.isEmpty ? 'not set' : 'the default: $text';
+  }
+
+  /// [v], a value of this field, for reading.
+  String _describe(Object v) {
+    final text = switch (type) {
+      ConfigType.toggle => v == true ? 'on' : 'off',
+      ConfigType.list => stringList(v).join(', '),
+      ConfigType.choice =>
+        choices.where((c) => c.value == v).firstOrNull?.label ?? _plain(v),
+      _ => _plain(v),
+    };
+    if (text.isEmpty || unit.isEmpty || !isNumber) return text;
+    return '$text $unit';
+  }
+
+  static String _plain(Object? v) =>
+      v is double && v == v.roundToDouble() && v.abs() < 1e15
+      ? v.toStringAsFixed(0)
+      : _str(v);
+}
+
+/// Values that belong together, such as the connection to one service.
+class ConfigGroup {
+  ConfigGroup.fromJson(Json j)
+    : id = _str(j['id']),
+      title = _str(j['title']).isEmpty ? _str(j['id']) : _str(j['title']),
+      description = _str(j['description']),
+      test = j['test'] == true,
+      fields = [
+        for (final f in jsonList(j['fields'])) ConfigField.fromJson(f),
+      ];
+  final String id;
+  final String title;
+  final String description;
+
+  /// Whether the server can try the saved values out.
+  final bool test;
+  final List<ConfigField> fields;
+
+  /// How many values were set from this app.
+  int get saved => fields.where((f) => f.source == ConfigSource.saved).length;
+}
+
+/// GET /api/config: everything the server can be told to do differently.
+class ServerConfig {
+  ServerConfig.fromJson(Json j)
+    : restartPending = j['restart_pending'] == true,
+      lockedOpen = j['locked_open'] == true,
+      groups = [
+        for (final g in jsonList(j['groups'])) ConfigGroup.fromJson(g),
+      ];
+
+  /// Some saved values wait for the bot to be restarted.
+  final bool restartPending;
+
+  /// The server has neither an admin nor a settings password, and until it
+  /// gets one only takes changes to the passwords.
+  final bool lockedOpen;
+  final List<ConfigGroup> groups;
+
+  ConfigGroup? group(String id) => groups.where((g) => g.id == id).firstOrNull;
+}
+
+/// Answer of POST /api/config/test.
+class ConfigTestResult {
+  const ConfigTestResult({required this.ok, required this.message});
+  ConfigTestResult.fromJson(Json j)
+    : ok = j['ok'] == true,
+      message = _str(j['message']);
+  final bool ok;
+  final String message;
+}
+
 class Status {
   Status.fromJson(Json j)
     : snapshotTorrents = j['snapshot'] is Map

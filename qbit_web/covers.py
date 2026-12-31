@@ -120,6 +120,12 @@ def get(url: str) -> tuple[bytes, str] | None:
     return data, ctype
 
 
+def trim() -> None:
+    """Apply a lowered CACHE_MAX_MB now instead of at the next stored poster."""
+    with _lock:
+        _enforce_limit()
+
+
 def stats() -> dict:
     with _lock:
         files = _files()
@@ -154,22 +160,24 @@ def clear() -> dict:
     return {"cleared": {"covers": len(files), "bytes": size}, "cache": stats()}
 
 
+SWEEP_POLL_SECONDS = 60
+
+
 async def sweeper() -> None:
     """Background task: wipe the poster cache every CACHE_CLEAR_HOURS. The
-    schedule counts from the last clear, so restarts don't reset it."""
-    hours = config.CACHE_CLEAR_HOURS
-    if hours <= 0:
-        return
+    schedule counts from the last clear, so restarts don't reset it; the
+    setting is read every round, so it can change (or be 0 = off) meanwhile."""
     while True:
-        mark = config.COVERS_DIR / _CLEARED_MARK
-        try:
-            last = datetime.fromisoformat(mark.read_text().strip())
-        except (OSError, ValueError):
-            last = None
-        if last is None:  # never cleared: start the clock now
-            config.COVERS_DIR.mkdir(parents=True, exist_ok=True)
-            mark.write_text(datetime.now(timezone.utc).isoformat(timespec="seconds"))
-            last = datetime.now(timezone.utc)
-        due = (last.timestamp() + hours * 3600) - datetime.now(timezone.utc).timestamp()
-        await asyncio.sleep(max(60, due))
-        await asyncio.to_thread(clear)
+        hours = config.CACHE_CLEAR_HOURS
+        if hours > 0:
+            mark = config.COVERS_DIR / _CLEARED_MARK
+            now = datetime.now(timezone.utc)
+            try:
+                last = datetime.fromisoformat(mark.read_text().strip())
+            except (OSError, ValueError):  # never cleared: start the clock now
+                config.COVERS_DIR.mkdir(parents=True, exist_ok=True)
+                mark.write_text(now.isoformat(timespec="seconds"))
+                last = now
+            if (now - last).total_seconds() >= hours * 3600:
+                await asyncio.to_thread(clear)
+        await asyncio.sleep(SWEEP_POLL_SECONDS)

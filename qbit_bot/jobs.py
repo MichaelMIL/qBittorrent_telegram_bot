@@ -249,6 +249,16 @@ async def scan_after_completion(app, chat_ids: list[int], category: str | None):
 
 # ------------------------------------------------------------------ completion
 
+def watch_recipients(entry: dict) -> list[int]:
+    """Chats to tell about a watched download: those recorded with it, minus
+    users who have since been removed from ALLOWED_USER_IDS."""
+    # chat_id: pre-chat_ids watch entries from older bot versions
+    recorded = entry.get("chat_ids") or [entry.get("chat_id")]
+    allowed = config.ALLOWED_USER_IDS
+    # group chats have negative ids, which never are in ALLOWED_USER_IDS
+    return [c for c in recorded if c and (c < 0 or c in allowed)] or list(allowed)
+
+
 async def completion_notifier(app=None):
     """Background task: announce bot-added torrents once the download is
     complete AND qBittorrent has finished moving the files into place;
@@ -269,8 +279,7 @@ async def completion_notifier(app=None):
         settings = load_settings()
         for info_hash, entry in watches.items():
             t = by_hash.get(info_hash)
-            # chat_id: pre-chat_ids watch entries from older bot versions
-            recipients = entry.get("chat_ids") or [entry.get("chat_id")]
+            recipients = watch_recipients(entry)
             if t is None:
                 # not in the client: either just added (metadata still coming
                 # in) or deleted by the user — give up after a grace period
