@@ -69,7 +69,7 @@ class _FavoritesScreenState extends State<FavoritesScreen>
       });
     } on ApiException catch (e) {
       if (!mounted || token != _seq) return;
-      if (e.unauthorized) unawaited(AppScope.read(context).connect());
+      AppScope.read(context).onLoadError(e);
       setState(() {
         _error = e;
         _busy = false;
@@ -124,7 +124,7 @@ class _FavoritesScreenState extends State<FavoritesScreen>
           ? 'Auto-add on: ${def!.label}'
           : "Auto-add off — you'll just be notified.",
     );
-    await _load();
+    AppScope.read(context).bumpFavorites(); // the bolts on posters too
   }
 
   /// Auto-add needs to know where episodes go: walk through that right here.
@@ -139,7 +139,7 @@ class _FavoritesScreenState extends State<FavoritesScreen>
     );
     if (!go || !mounted) return;
     await runDefaultWizard(context, gid: f.gid, name: f.name, enableAuto: true);
-    if (mounted) await _load();
+    if (mounted) AppScope.read(context).bumpFavorites();
   }
 
   Future<void> _menu(Favorite f) async {
@@ -205,7 +205,7 @@ class _FavoritesScreenState extends State<FavoritesScreen>
         unawaited(state.refreshStatus());
         return;
     }
-    if (mounted) unawaited(_load());
+    state.bumpFavorites(); // forgetting a default turns auto-add off
     unawaited(state.refreshStatus());
   }
 
@@ -241,10 +241,21 @@ class _FavoritesScreenState extends State<FavoritesScreen>
   @override
   Widget build(BuildContext context) {
     final items = _items;
+    final floats = PageAction.floats(context);
+    final action = items == null || items.isEmpty
+        ? null
+        : PageAction(
+            icon: Icons.new_releases_outlined,
+            label: _checking ? 'Checking…' : 'Check episodes',
+            busy: _checking,
+            onPressed: _checking ? null : _check,
+          );
     return Scaffold(
-      appBar: AppBar(
+      appBar: ContentAppBar(
+        maxWidth: 1160,
         title: const Text('Favorites'),
         actions: [
+          if (action != null && !floats) action,
           IconButton(
             tooltip: 'Reload',
             icon: const Icon(Icons.refresh),
@@ -253,28 +264,13 @@ class _FavoritesScreenState extends State<FavoritesScreen>
           const SizedBox(width: Space.xs),
         ],
       ),
-      floatingActionButton: items == null || items.isEmpty
-          ? null
-          : FloatingActionButton.extended(
-              heroTag: 'fav-check',
-              onPressed: _checking ? null : _check,
-              icon: _checking
-                  ? SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Theme.of(context).colorScheme.onPrimary,
-                      ),
-                    )
-                  : const Icon(Icons.new_releases_outlined),
-              label: Text(_checking ? 'Checking…' : 'Check episodes'),
-            ),
+      floatingActionButton: floats ? action : null,
       body: DataPane(
         loaded: items != null,
         error: _error,
         busy: _busy,
         onRefresh: _load,
-        skeleton: const SkeletonList(maxWidth: 1160),
+        skeleton: const SkeletonCards(card: _FavoriteSkeleton()),
         empty: items == null || items.isNotEmpty
             ? null
             : EmptyState(
@@ -293,11 +289,11 @@ class _FavoritesScreenState extends State<FavoritesScreen>
           slivers: [
             SliverContentWidth(
               maxWidth: 1160,
-              padding: const EdgeInsets.fromLTRB(
+              padding: EdgeInsets.fromLTRB(
                 Space.lg,
                 Space.sm,
                 Space.lg,
-                Space.fabClearance,
+                floats ? Space.fabClearance : Space.xxl,
               ),
               sliver: SliverCardGrid(
                 itemCount: items!.length,
@@ -317,6 +313,41 @@ class _FavoritesScreenState extends State<FavoritesScreen>
       ),
     );
   }
+}
+
+/// Placeholder with the lines and the switch of a [FavoriteCard].
+class _FavoriteSkeleton extends StatelessWidget {
+  const _FavoriteSkeleton();
+
+  @override
+  Widget build(BuildContext context) => const Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: EdgeInsets.all(Space.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Space.md,
+          children: [
+            SkeletonBox(width: 180, height: 16),
+            SkeletonBox(width: 130, height: 10),
+            SkeletonBox(width: 200, height: 10),
+          ],
+        ),
+      ),
+      Divider(),
+      Padding(
+        padding: EdgeInsets.symmetric(horizontal: Space.lg, vertical: Space.md),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            SkeletonBox(width: 150),
+            SkeletonBox(width: 52, height: 32, radius: Radii.pill),
+          ],
+        ),
+      ),
+    ],
+  );
 }
 
 /// One starred series: newest episode, what new ones are added with, and the
@@ -355,82 +386,147 @@ class FavoriteCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          InkWell(
-            onTap: onOpen,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.lg,
-                Space.sm,
-                Space.xs,
-                Space.md,
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: Space.sm),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        spacing: Space.xs,
-                        children: [
-                          TitleText(
-                            f.name,
-                            maxLines: 2,
-                            style: theme.textTheme.titleMedium,
-                          ),
-                          if (f.lastEpLabel != null)
-                            Text(
-                              'Newest episode ${f.lastEpLabel}',
-                              style: muted,
-                            ),
-                          if (def != null)
-                            DefaultSummary(def, style: muted)
-                          else
-                            Text('No default yet', style: muted),
-                        ],
-                      ),
-                    ),
+          Semantics(
+            container: true,
+            button: true,
+            child: FocusRing(
+              radius: Radii.md,
+              builder: (context, node) => InkWell(
+                focusNode: node,
+                onTap: onOpen,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    Space.lg,
+                    Space.sm,
+                    Space.xs,
+                    Space.md,
                   ),
-                  if (opening)
-                    const Padding(
-                      padding: EdgeInsets.all(14),
-                      child: SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          semanticsLabel: 'Opening',
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: Space.sm),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: Space.xs,
+                            children: [
+                              TitleText(
+                                f.name,
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              if (f.lastEpLabel != null)
+                                Text(
+                                  'Newest episode ${f.lastEpLabel}',
+                                  style: muted,
+                                ),
+                              if (def != null)
+                                DefaultSummary(def, style: muted)
+                              else
+                                Text('No default yet', style: muted),
+                            ],
+                          ),
                         ),
                       ),
-                    )
-                  else
-                    IconButton(
-                      tooltip: 'More for ${f.name}',
-                      icon: const Icon(Icons.more_vert),
-                      onPressed: onMenu,
-                    ),
-                ],
+                      if (opening)
+                        const Padding(
+                          padding: EdgeInsets.all(14),
+                          child: SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              semanticsLabel: 'Opening',
+                            ),
+                          ),
+                        )
+                      else
+                        IconButton(
+                          tooltip: 'More for ${f.name}',
+                          icon: const Icon(Icons.more_vert),
+                          onPressed: onMenu,
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
           Column(
             children: [
               const Divider(),
-              SwitchListTile(
-                value: auto,
-                onChanged: onAuto,
-                secondary: Icon(
-                  auto ? Icons.bolt : Icons.notifications_none,
-                  color: auto ? theme.colorScheme.primary : null,
-                ),
-                title: Text(
-                  auto ? 'Auto-add new episodes' : 'Only notify me',
-                  style: theme.textTheme.bodyMedium,
-                ),
-              ),
+              _AutoSwitch(name: f.name, value: auto, onChanged: onAuto),
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Whether new episodes of the series called [name] are added by themselves.
+///
+/// Not a `SwitchListTile`: a `ListTile` ignores its icon and switch when it
+/// tells the grid how tall it wants to be, and overflows once the text wraps.
+class _AutoSwitch extends StatelessWidget {
+  const _AutoSwitch({
+    required this.name,
+    required this.value,
+    required this.onChanged,
+  });
+  final String name;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return MergeSemantics(
+      child: FocusRing(
+        radius: Radii.md,
+        builder: (context, node) => InkWell(
+          focusNode: node,
+          onTap: () => onChanged(!value),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.lg,
+              vertical: Space.sm,
+            ),
+            child: Row(
+              spacing: Space.lg,
+              children: [
+                Icon(
+                  value ? Icons.bolt : Icons.notifications_none,
+                  color: value ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Auto-add new episodes',
+                        semanticsLabel: 'Auto-add new episodes of $name',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      Text(
+                        value
+                            ? 'Added with the default above'
+                            : 'Only notify me',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // the row is the one stop for the keyboard
+                ExcludeFocus(
+                  child: Switch(value: value, onChanged: onChanged),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

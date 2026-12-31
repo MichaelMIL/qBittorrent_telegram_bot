@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:qbit_web/format.dart';
 import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/torrent_state.dart';
 import 'package:qbit_web/widgets/common.dart';
@@ -36,9 +35,9 @@ void main() {
       'missingFiles': (TorrentGroup.error, 'Missing files'),
       'moving': (TorrentGroup.queued, 'Moving files'),
       'pausedDL': (TorrentGroup.paused, 'Paused'),
-      'pausedUP': (TorrentGroup.paused, 'Paused'),
+      'pausedUP': (TorrentGroup.complete, 'Complete · paused'),
       'stoppedDL': (TorrentGroup.paused, 'Paused'),
-      'stoppedUP': (TorrentGroup.paused, 'Paused'),
+      'stoppedUP': (TorrentGroup.complete, 'Complete · paused'),
       'queuedDL': (TorrentGroup.queued, 'Queued'),
       'queuedUP': (TorrentGroup.queued, 'Queued (seeding)'),
       'stalledDL': (TorrentGroup.stalled, 'Stalled'),
@@ -52,14 +51,24 @@ void main() {
       expected.forEach((state, want) {
         final info = TorrentStateInfo.of(state);
         expect((info.group, info.label), want, reason: state);
-        expect(stateName(state), want.$2);
       });
     });
 
     test('a state from the future keeps its raw name', () {
       final info = TorrentStateInfo.of('teleporting');
       expect((info.group, info.label), (TorrentGroup.unknown, 'teleporting'));
-      expect(stateName(''), 'Unknown');
+      expect(TorrentStateInfo.of('').label, 'Unknown');
+    });
+
+    testWidgets('a finished torrent that is paused looks finished', (
+      tester,
+    ) async {
+      for (final state in ['pausedUP', 'stoppedUP']) {
+        await tester.pumpWidget(host(StateChip(state)));
+        expect(find.text('Complete · paused'), findsOneWidget);
+        expect(find.byIcon(Icons.check), findsOneWidget);
+        expect(find.byIcon(Icons.pause), findsNothing);
+      }
     });
 
     testWidgets('chip shows label and glyph', (tester) async {

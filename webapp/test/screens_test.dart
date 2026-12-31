@@ -1,6 +1,9 @@
 // Widget tests for search, favorites, activity, Plex and NAS: request races,
 // staying up to date, not polling while hidden, and every state of every
 // screen at phone, landscape and desktop sizes and with enlarged text.
+import 'dart:ui' show Tristate;
+
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +19,7 @@ import 'package:qbit_web/widgets/common.dart';
 import 'package:qbit_web/widgets/release_row.dart';
 
 import 'fake_server.dart';
+import 'fonts.dart';
 import 'harness.dart';
 
 const phone = Size(390, 844);
@@ -57,6 +61,7 @@ Future<void> wait(WidgetTester tester, Duration time) async {
 void main() {
   late FakeServer server;
 
+  setUpAll(loadAppFonts);
   setUp(() async {
     server = FakeServer();
     await server.start();
@@ -206,6 +211,221 @@ void main() {
       await settle(tester);
       expect(isOn(tester), isFalse);
       expect(find.text('Something is down.'), findsOneWidget);
+      await finish(tester, state);
+    });
+  });
+
+  group('screen readers', () {
+    SemanticsData semanticsOf(WidgetTester tester, Finder finder) =>
+        tester.getSemantics(finder).getSemanticsData();
+
+    testWidgets('favorites name the series on card and switch', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final state = await open(tester, server, 'Favorites');
+      final card = semanticsOf(tester, find.text('Fauda (2015)'));
+      expect(card.flagsCollection.isButton, isTrue);
+      for (final on in [false, true]) {
+        final toggle = semanticsOf(tester, find.text('Auto-add new episodes'));
+        expect(toggle.label, contains('Auto-add new episodes of Fauda (2015)'));
+        expect(
+          toggle.label,
+          contains(on ? 'Added with the default above' : 'Only notify me'),
+        );
+        expect(
+          toggle.flagsCollection.isToggled,
+          on ? Tristate.isTrue : Tristate.isFalse,
+        );
+        if (!on) {
+          await tester.tap(find.text('Auto-add new episodes'));
+          await settle(tester);
+        }
+      }
+      semantics.dispose();
+      await finish(tester, state);
+    });
+
+    testWidgets('NAS rows are separate, and a full volume says so', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final state = await open(tester, server, 'NAS', size: desktop);
+      final disk = semanticsOf(tester, find.textContaining('Slot 1'));
+      expect(disk.label, isNot(contains('Slot 2')));
+      expectVisible(find.text('Almost full'));
+      expect(
+        semanticsOf(tester, find.text('Almost full')).label,
+        contains('DataVol1'),
+      );
+      semantics.dispose();
+      await finish(tester, state);
+    });
+
+    testWidgets('search has a name, and announces what it found', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final state = await open(tester, server, 'Search');
+      await searchFor(tester, 'fauda');
+      await settle(tester);
+      final field = semanticsOf(
+        tester,
+        find.byType(EditableText).hitTestable(),
+      );
+      expect(field.label, 'Search HeBits');
+      expect(field.flagsCollection.isHeader, isFalse);
+      final found = semanticsOf(tester, find.text('Results for “fauda”'));
+      expect(found.label, 'Results for “fauda”, page 1 of 2');
+      expect(found.flagsCollection.isLiveRegion, isTrue);
+
+      server.answers['GET /api/search'] = {
+        'query': 'x',
+        'groups': <Object>[],
+      };
+      await searchFor(tester, 'x');
+      await settle(tester);
+      expect(
+        semanticsOf(
+          tester,
+          find.text('No results on HeBits for “x”.'),
+        ).flagsCollection.isLiveRegion,
+        isTrue,
+      );
+      semantics.dispose();
+      await finish(tester, state);
+    });
+  });
+
+  testWidgets('the pager stays in view with enlarged text', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    final state = await open(tester, server, 'Search');
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    await tester.pump();
+    await searchFor(tester, 'fauda');
+    await settle(tester);
+    expect(find.byTooltip('Next page').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Next page'));
+    await settle(tester);
+    expect(server.searches.last, 'fauda/a/2');
+    await finish(tester, state);
+  });
+
+  for (final (page, label) in const [
+    ('Search', 'Magnet / .torrent'),
+    ('Favorites', 'Check episodes'),
+    ('Plex', 'Scan all'),
+  ]) {
+    testWidgets('$page: the button floats on upright phones only', (
+      tester,
+    ) async {
+      final state = await open(tester, server, page);
+      final floating = find.widgetWithText(FloatingActionButton, label);
+      expect(floating.hitTestable(), findsOneWidget);
+      for (final size in [landscape, desktop]) {
+        tester.view.physicalSize = size;
+        await settle(tester, 2);
+        expect(floating, findsNothing);
+        expect(
+          find.descendant(of: find.byType(AppBar), matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
+      await finish(tester, state);
+    });
+  }
+
+  group('a long title leaves the buttons within reach', () {
+    for (final (size, scale) in const [
+      (Size(1280, 770), 1.0),
+      (Size(1280, 770), 1.5),
+      (Size(1440, 800), 1.0),
+      (landscape, 1.0),
+      (landscape, 2.0),
+      (phone, 2.0),
+    ]) {
+      final at =
+          '${size.width.toInt()}x${size.height.toInt()} at ${scale}x text';
+      testWidgets(at, (tester) async {
+        server.answers['GET /api/search'] = {
+          'query': 'rings',
+          'page': 1,
+          'pages': 1,
+          'groups': [
+            {
+              ...server.fauda,
+              'name_en': 'The Lord of the Rings: The Rings of Power',
+              'name_he': 'שר הטבעות: טבעות הכוח',
+              'favorite': false,
+              'torrents': [
+                for (var i = 1; i < 40; i++)
+                  FakeServer.release(i, 'Rings.S05E11.1080p', '1080p', 4),
+              ],
+            },
+          ],
+        };
+        final state = await open(tester, server, 'Search', size: size);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await searchFor(tester, 'rings');
+        await settle(tester);
+        final title = find.textContaining('The Lord of the Rings');
+        await tester.ensureVisible(title);
+        await tester.pump();
+        await tester.tap(title);
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+
+        final page = within(GroupScreen, find.byType(CustomScrollView));
+        final buttons = [
+          find.text('Add to favorites').hitTestable(),
+          find.text('IMDB').hitTestable(),
+        ];
+        bool shown(Finder button) => button.evaluate().isNotEmpty;
+        if (size == landscape && scale == 1) {
+          expect(buttons.every(shown), isTrue, reason: 'at rest');
+        }
+        final seen = <Finder>{};
+        for (var i = 0; i < 12; i++) {
+          seen.addAll(buttons.where(shown));
+          await tester.drag(page, const Offset(0, -120));
+          await tester.pump();
+        }
+        expect(seen, hasLength(2));
+        expect(tester.takeException(), isNull);
+        await finish(tester, state);
+      });
+    }
+
+    testWidgets('a column that fits stays put', (tester) async {
+      final state = await open(
+        tester,
+        server,
+        'Search',
+        size: const Size(1280, 1000),
+      );
+      server.answers['GET /api/search'] = {
+        'query': 'x',
+        'groups': [
+          {
+            ...server.fauda,
+            'torrents': [
+              for (var i = 1; i < 40; i++)
+                FakeServer.release(i, 'Fauda.S05E11.1080p', '1080p', 4),
+            ],
+          },
+        ],
+      };
+      await searchFor(tester, 'x');
+      await settle(tester);
+      await tester.tap(find.text('Fauda (2015)'));
+      await settle(tester);
+      final button = find.text('IMDB').hitTestable();
+      final top = tester.getTopLeft(button);
+      await tester.drag(
+        within(GroupScreen, find.byType(CustomScrollView)),
+        const Offset(0, -900),
+      );
+      await tester.pump();
+      expect(tester.getTopLeft(button), top);
       await finish(tester, state);
     });
   });
@@ -401,7 +621,7 @@ void main() {
           await login(tester, state, server);
 
           await openPage(tester, page);
-          expectVisible(within(screen, find.byType(SkeletonList)));
+          expectVisible(within(screen, find.byType(Shimmer)));
           await settle(tester);
           expectVisible(within(screen, find.byType(EmptyState)));
           expect(tester.takeException(), isNull);

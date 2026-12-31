@@ -1,5 +1,7 @@
 // The library and torrent detail screens, driven through the real app against
 // the fake server.
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/state.dart';
@@ -189,9 +191,31 @@ void main() {
     await tester.tap(_inRow(_fauda, find.byTooltip('Pause')));
     await settle(tester);
     expect(_inRow(_fauda, find.text('Paused · 42.0%')), findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
-    await settle(tester);
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(const Duration(seconds: 5));
+      await settle(tester);
+    }
     expect(_inRow(_fauda, find.text('Downloading · 42.0%')), findsOneWidget);
+    await finish(tester, state);
+  });
+
+  testWidgets('pausing one torrent does not undo the pause before it', (
+    tester,
+  ) async {
+    // qBittorrent takes a moment, and every tap asks for a new answer
+    server.toggleApplies = false;
+    server.torrents.addAll([
+      for (final name in ['One', 'Two'])
+        _torrent(server, name, name, 'forcedDL'),
+    ]);
+    final state = await _openLibrary(tester, server);
+    for (final name in ['One', 'Two', _fauda]) {
+      await tester.tap(_inRow(name, find.byTooltip('Pause')));
+      await settle(tester, 2);
+    }
+    for (final name in ['One', 'Two', _fauda]) {
+      expect(_inRow(name, find.byTooltip('Resume')), findsOneWidget);
+    }
     await finish(tester, state);
   });
 
@@ -211,8 +235,9 @@ void main() {
     await finish(tester, state);
   });
 
-  testWidgets('all four spellings of paused read as Paused, with a Resume '
-      'button', (tester) async {
+  testWidgets('paused offers Resume, and reads as finished once it is', (
+    tester,
+  ) async {
     server.torrents
       ..clear()
       ..addAll([
@@ -230,10 +255,21 @@ void main() {
       expect(_inRow('Name of $s', find.text('Paused · 50.0%')), findsOneWidget);
     }
     for (final s in ['pausedUP', 'stoppedUP']) {
-      expect(_inRow('Name of $s', find.text('Paused')), findsOneWidget);
+      expect(
+        _inRow('Name of $s', find.text('Complete · paused')),
+        findsOneWidget,
+      );
+      expect(_inRow('Name of $s', find.byIcon(Icons.check)), findsOneWidget);
     }
     expect(find.byTooltip('Resume'), findsNWidgets(4));
-    expect(find.text('Paused 4'), findsOneWidget); // the state chip
+    // the state chips
+    expect(find.text('Paused 2'), findsOneWidget);
+    await tester.ensureVisible(find.text('Complete 2'));
+    await tester.pump();
+    await tester.tap(find.text('Complete 2'));
+    await tester.pump();
+    expect(find.byType(TorrentRow), findsNWidgets(2));
+    expectVisible(find.text('Name of stoppedUP'));
     await finish(tester, state);
   });
 
@@ -364,6 +400,273 @@ void main() {
     await finish(tester, state);
   });
 
+  testWidgets('turning the phone or resizing the window loses nothing', (
+    tester,
+  ) async {
+    final state = await _openLibrary(tester, server);
+    await openSearch(tester);
+    await settle(tester);
+    await tester.enterText(find.byType(TextField).hitTestable().first, 'fauda');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await settle(tester);
+    await openPage(tester, 'Library');
+    await settle(tester);
+    await tester.enterText(find.byType(TextField).hitTestable().first, 'movie');
+    await tester.pump();
+    expect(find.byType(TorrentRow), findsOneWidget);
+    final searches = server.searches.length;
+
+    for (final size in const [
+      Size(844, 390),
+      Size(1280, 800),
+      Size(390, 844),
+    ]) {
+      tester.view.physicalSize = size;
+      await settle(tester);
+      expect(tester.takeException(), isNull, reason: '$size');
+      expect(find.byType(TorrentRow), findsOneWidget, reason: '$size');
+      expectVisible(find.text(_movie));
+      await openPage(tester, 'Search');
+      await settle(tester);
+      expectVisible(find.text('Fauda (2015)'));
+      await openPage(tester, 'Library');
+      await settle(tester);
+    }
+    expect(server.searches, hasLength(searches));
+
+    // what is open above the pages survives too
+    await tester.tap(find.byTooltip('Clear').hitTestable());
+    await tester.pump();
+    await tester.tap(find.text(_fauda));
+    await settle(tester);
+    expectVisible(find.text('Transfer'));
+    tester.view.physicalSize = const Size(844, 390);
+    await settle(tester);
+    expectVisible(find.text('Transfer'));
+    await finish(tester, state);
+  });
+
+  testWidgets('on desktop a torrent opens next to the rail', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final state = await _openLibrary(
+      tester,
+      server,
+      size: const Size(1280, 800),
+    );
+    Future<void> open() async {
+      await tester.tap(find.text(_fauda));
+      await settle(tester);
+      expectVisible(find.text('Transfer'));
+      expect(find.byType(NavigationRail).hitTestable(), findsOneWidget);
+      // for screen readers too
+      expect(find.semantics.byLabel(RegExp('^Browse')), findsOne);
+    }
+
+    // the browser's Back closes the torrent first
+    await open();
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.text('Transfer'), findsNothing);
+    expectVisible(find.byType(TorrentTableHeader));
+
+    // choosing a page, even the same one, closes it as well
+    await open();
+    await openPage(tester, 'Library');
+    await settle(tester);
+    expect(find.text('Transfer'), findsNothing);
+    await open();
+    await openPage(tester, 'Browse');
+    await settle(tester);
+    expect(find.text('Transfer'), findsNothing);
+    expectVisible(find.text('New on HeBits'));
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expectVisible(find.byType(TorrentTableHeader));
+    semantics.dispose();
+    await finish(tester, state);
+  });
+
+  testWidgets('a torrent closes when its page is switched off', (tester) async {
+    server.userPages['library'] = true;
+    final state = await boot(tester, server);
+    await tester.enterText(find.byType(TextField).last, 'user');
+    await tester.tap(find.text('Connect'));
+    await settle(tester);
+    await openPage(tester, 'Library');
+    await settle(tester);
+    await tester.tap(find.text(_fauda));
+    await settle(tester);
+    expectVisible(find.text('Transfer'));
+
+    server.userPages['library'] = false;
+    await tester.pump(const Duration(seconds: 3)); // the next poll gets a 403
+    await settle(tester, 20);
+    expect(find.text('Transfer'), findsNothing);
+    expect(find.byType(StaleBanner), findsNothing);
+    expectVisible(find.text('New on HeBits'));
+    expect(state.connected, isTrue);
+    server.calls.clear();
+    await tester.pump(const Duration(seconds: 10));
+    await settle(tester);
+    expect(server.count('GET /api/torrents/aaa'), 0);
+    await finish(tester, state);
+  });
+
+  testWidgets('MAGNET: in capitals reaches the server in lower case', (
+    tester,
+  ) async {
+    server.answers['POST /api/add/magnet'] = {'ok': true, 'name': 'magnet'};
+    final state = await _openLibrary(tester, server);
+    await tester.tap(find.byTooltip('Add torrent'));
+    await animate(tester);
+    await tester.tap(find.text('Magnet link'));
+    await animate(tester);
+    await tester.enterText(
+      find.byType(TextField).last,
+      ' MAGNET:?xt=urn:btih:ABC ',
+    );
+    await tester.tap(find.text('Continue'));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(ListTile, 'michael'));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(ListTile, 'tv'));
+    await settle(tester, 20);
+    expect(
+      server.bodies['POST /api/add/magnet']?['magnet'],
+      'magnet:?xt=urn:btih:ABC',
+    );
+    await finish(tester, state);
+  });
+
+  testWidgets('the detail names the raw qBittorrent state', (tester) async {
+    server.torrents.first['state'] = 'forcedDL';
+    final state = await _openLibrary(tester, server);
+    await tester.tap(find.text(_fauda));
+    await settle(tester);
+    await tester.scrollUntilVisible(
+      find.text('forcedDL'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView).hitTestable(),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(find.text('forcedDL'), findsOneWidget);
+    await finish(tester, state);
+  });
+
+  testWidgets('rows and headings show the keyboard focus and say what they '
+      'are', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final state = await _openLibrary(
+      tester,
+      server,
+      size: const Size(1280, 800),
+    );
+    final size = tester.getSemantics(find.bySemanticsLabel('Sort by size'));
+    expect(size.rect.height, greaterThanOrEqualTo(48));
+    await tester.tap(find.text('Size'));
+    await tester.pump();
+    expect(find.bySemanticsLabel('Size, sorted descending'), findsOneWidget);
+    final pause = tester
+        .getSemantics(_inRow(_fauda, find.byTooltip('Pause')))
+        .getSemanticsData();
+    expect((pause.tooltip, pause.label), ('Pause', _fauda));
+    expect(
+      tester
+          .getSemantics(find.text(_fauda))
+          .getSemanticsData()
+          .flagsCollection
+          .isButton,
+      isTrue,
+    );
+
+    final outlined = find.byWidgetPredicate(
+      (w) =>
+          w is DecoratedBox &&
+          w.position == DecorationPosition.foreground &&
+          (w.decoration as BoxDecoration).border != null,
+    );
+    expect(outlined, findsNothing);
+    final seen = <Type>{};
+    for (var i = 0; i < 40; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      for (final type in [TorrentTableHeader, TorrentRow]) {
+        final inside = find.descendant(
+          of: find.byType(type),
+          matching: outlined,
+        );
+        if (inside.evaluate().isNotEmpty) seen.add(type);
+      }
+    }
+    expect(seen, {TorrentTableHeader, TorrentRow});
+    semantics.dispose();
+    await finish(tester, state);
+  });
+
+  testWidgets('the state line keeps its percentage at 200% text', (
+    tester,
+  ) async {
+    final state = await _openLibrary(
+      tester,
+      server,
+      size: const Size(320, 640),
+      textScale: 2,
+    );
+    final line = tester.renderObject<RenderParagraph>(
+      _inRow(_fauda, find.text('Downloading · 42.0%')),
+    );
+    expect(line.didExceedMaxLines, isFalse);
+    await finish(tester, state);
+  });
+
+  testWidgets('a landscape phone gets its controls on one line', (
+    tester,
+  ) async {
+    final state = await _openLibrary(
+      tester,
+      server,
+      size: const Size(844, 390),
+    );
+    expect(
+      tester.getCenter(find.text('All 2')).dy,
+      closeTo(tester.getCenter(find.byType(TextField).last).dy, 4),
+    );
+    await finish(tester, state);
+  });
+
+  testWidgets('desktop adds from the bar, aligned with the content', (
+    tester,
+  ) async {
+    final state = await _openLibrary(
+      tester,
+      server,
+      size: const Size(1920, 1000),
+    );
+    expect(find.byType(FloatingActionButton), findsNothing);
+    expect(
+      tester
+          .getTopLeft(
+            find.descendant(
+              of: find.byType(AppBar),
+              matching: find.text('Library'),
+            ),
+          )
+          .dx,
+      closeTo(
+        tester.getTopLeft(find.byType(TorrentTableHeader)).dx + 16,
+        1,
+      ),
+    );
+    await tester.tap(find.text('Add torrent'));
+    await animate(tester);
+    expectVisible(find.text('Magnet link'));
+    await finish(tester, state);
+  });
+
   testWidgets('removing a torrent asks first and can delete its files', (
     tester,
   ) async {
@@ -449,7 +752,11 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await settle(tester);
 
-      await tester.tap(find.byType(FloatingActionButton).hitTestable());
+      await tester.tap(
+        size.width >= 1200 && scale == 1
+            ? find.widgetWithText(FilledButton, 'Add torrent')
+            : find.byTooltip('Add torrent').hitTestable(),
+      );
       await animate(tester);
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('Magnet link'));

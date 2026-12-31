@@ -32,6 +32,9 @@ const Map<TorrentGroup, String> _groupLabels = {
   TorrentGroup.unknown: 'Other',
 };
 
+/// Windows lower than this are landscape phones.
+const double _shortHeight = 560;
+
 /// Everything in qBittorrent, live-refreshing: filterable by state and name
 /// (here) and by tag or category (on the server).
 class TorrentsScreen extends StatefulWidget {
@@ -99,8 +102,7 @@ class _TorrentsScreenState extends State<TorrentsScreen>
       });
     } on ApiException catch (e) {
       if (!mounted || token != _seq) return;
-      if (e.unauthorized) unawaited(state.connect());
-      if (e.forbidden) unawaited(state.refreshStatus());
+      state.onLoadError(e);
       setState(() {
         _error = e;
         _busy = false;
@@ -212,21 +214,34 @@ class _TorrentsScreenState extends State<TorrentsScreen>
     if (mounted) unawaited(_load());
   }
 
-  /// An error or an empty library brings its own button, which the floating
-  /// one would sit on in a short window.
+  /// An error or an empty library brings its own button, which a floating one
+  /// would sit on in a short window.
   bool get _paneHasButton =>
       (_error != null && (_torrents == null || _loadedFilter != _filter)) ||
       (_filter == _everything && (_torrents?.isEmpty ?? false));
 
+  /// Width of the content: as much as the columns can use, or a readable list.
+  static double _maxWidth({required bool table}) => table ? 1440 : 900;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) =>
+        _screen(context, table: TorrentColumns.fit(context, box.maxWidth)),
+  );
+
+  Widget _screen(BuildContext context, {required bool table}) {
     final state = AppScope.of(context);
-    // a landscape phone is wide too, but the long button would cover a row
+    final canAdd = state.can('add');
+    // Where there is room in the bar the button goes there: a floating one
+    // would cover the buttons of the last row. A landscape phone is wide too,
+    // but keeps its thumb-sized button.
     final roomy =
         context.windowSize == WindowSize.expanded &&
-        MediaQuery.sizeOf(context).height >= 560;
+        MediaQuery.sizeOf(context).height >= _shortHeight;
+    final floating = canAdd && !roomy && !_paneHasButton;
     return Scaffold(
-      appBar: AppBar(
+      appBar: ContentAppBar(
+        maxWidth: _maxWidth(table: table),
         title: const Text('Library'),
         actions: [
           if (_torrents != null) _TotalSpeeds(_torrents!),
@@ -236,32 +251,46 @@ class _TorrentsScreenState extends State<TorrentsScreen>
             icon: const Icon(Icons.refresh),
             onPressed: _reload,
           ),
-          const SizedBox(width: Space.xs),
+          if (canAdd && roomy) ...[
+            const SizedBox(width: Space.sm),
+            // the bar cannot grow with the text
+            if (MediaQuery.textScalerOf(context).scale(1) > 1.3)
+              IconButton.filled(
+                tooltip: 'Add torrent',
+                // app bars give their icon buttons a colour for the bar itself
+                style: IconButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                ),
+                icon: const Icon(Icons.add),
+                onPressed: _add,
+              )
+            else
+              FilledButton.icon(
+                icon: const Icon(Icons.add),
+                label: const Text('Add torrent'),
+                onPressed: _add,
+              ),
+            const SizedBox(width: Space.lg),
+          ] else
+            const SizedBox(width: Space.xs),
         ],
       ),
-      floatingActionButton: !state.can('add') || _paneHasButton
-          ? null
-          : roomy
-          ? FloatingActionButton.extended(
-              heroTag: 'library-add',
-              icon: const Icon(Icons.add),
-              label: const Text('Add torrent'),
-              onPressed: _add,
-            )
-          : FloatingActionButton(
+      floatingActionButton: floating
+          ? FloatingActionButton(
               heroTag: 'library-add',
               tooltip: 'Add torrent',
               onPressed: _add,
               child: const Icon(Icons.add),
-            ),
+            )
+          : null,
       body: ListenableBuilder(
         listenable: state.toggles,
-        builder: (context, _) => _body(state),
+        builder: (context, _) => _body(state, table: table, floating: floating),
       ),
     );
   }
 
-  Widget _body(AppState state) {
+  Widget _body(AppState state, {required bool table, required bool floating}) {
     final all = _torrents;
     final error = _error;
     // data of another filter must not pass for this one's
@@ -288,7 +317,10 @@ class _TorrentsScreenState extends State<TorrentsScreen>
           t,
     ];
     _sort.apply(items, reversed: _reversed);
-    _rows.removeWhere((hash, _) => !all.any((t) => t.hash == hash));
+    if (_rows.length > all.length) {
+      final known = {for (final t in all) t.hash};
+      _rows.removeWhere((hash, _) => !known.contains(hash));
+    }
 
     final switching = _loadedFilter != _filter;
     return Column(
@@ -301,29 +333,25 @@ class _TorrentsScreenState extends State<TorrentsScreen>
               : null,
         ),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final table = TorrentColumns.fit(context, box.maxWidth);
-              return RefreshIndicator(
-                onRefresh: _reload,
-                child: Scrollbar(
-                  controller: _scroll,
-                  child: CustomScrollView(
-                    controller: _scroll,
-                    // an empty list must still pull to refresh
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: _slivers(
-                      state,
-                      items,
-                      total: all.length,
-                      counts: counts,
-                      table: table,
-                      dimmed: switching,
-                    ),
-                  ),
+          child: RefreshIndicator(
+            onRefresh: _reload,
+            child: Scrollbar(
+              controller: _scroll,
+              child: CustomScrollView(
+                controller: _scroll,
+                // an empty list must still pull to refresh
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: _slivers(
+                  state,
+                  items,
+                  total: all.length,
+                  counts: counts,
+                  table: table,
+                  dimmed: switching,
+                  bottom: floating ? Space.fabClearance : Space.lg,
                 ),
-              );
-            },
+              ),
+            ),
           ),
         ),
       ],
@@ -337,8 +365,11 @@ class _TorrentsScreenState extends State<TorrentsScreen>
     required Map<TorrentGroup, int> counts,
     required bool table,
     required bool dimmed,
+    required double bottom,
   }) {
-    final maxWidth = table ? 1440.0 : 900.0;
+    final maxWidth = _maxWidth(table: table);
+    // sorting may move a row anywhere, so a rebuild looks each one up
+    final indexOf = {for (final (i, t) in items.indexed) t.hash: i};
     return [
       SliverContentWidth(
         maxWidth: maxWidth,
@@ -351,7 +382,8 @@ class _TorrentsScreenState extends State<TorrentsScreen>
       else ...[
         if (table)
           PinnedHeaderSliver(
-            child: ColoredBox(
+            // a Material, or the headings' focus and hover would be hidden
+            child: Material(
               color: Theme.of(context).colorScheme.surface,
               child: ContentWidth(
                 maxWidth: maxWidth,
@@ -371,16 +403,13 @@ class _TorrentsScreenState extends State<TorrentsScreen>
           duration: Motion.fast,
           sliver: SliverContentWidth(
             maxWidth: maxWidth,
-            padding: const EdgeInsets.only(bottom: Space.fabClearance),
+            padding: EdgeInsets.only(bottom: bottom),
             sliver: SliverList(
               delegate: SliverChildBuilderDelegate(
                 (_, i) => _row(state, items[i], table: table),
                 childCount: items.length,
-                findChildIndexCallback: (key) {
-                  final hash = (key as ValueKey<String>).value;
-                  final i = items.indexWhere((t) => t.hash == hash);
-                  return i < 0 ? null : i;
-                },
+                findChildIndexCallback: (key) =>
+                    indexOf[(key as ValueKey<String>).value],
               ),
             ),
           ),
@@ -443,26 +472,33 @@ class _TorrentsScreenState extends State<TorrentsScreen>
     Map<TorrentGroup, int> counts, {
     required bool table,
   }) {
-    final search = TextField(
-      controller: _searchField,
-      textInputAction: TextInputAction.search,
-      decoration: InputDecoration(
-        prefixIcon: const Icon(Icons.search, size: 20),
-        hintText: 'Find by name',
-        suffixIcon: _searchField.text.isEmpty
-            ? null
-            : IconButton(
-                tooltip: 'Clear',
-                icon: const Icon(Icons.close, size: 20),
-                onPressed: () => setState(_searchField.clear),
-              ),
+    final search = Semantics(
+      label: 'Library search', // the hint only says what to type
+      child: TextField(
+        controller: _searchField,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search, size: 20),
+          hintText: 'Find by name',
+          suffixIcon: _searchField.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear',
+                  icon: const Icon(Icons.close, size: 20),
+                  onPressed: () => setState(_searchField.clear),
+                ),
+        ),
+        onChanged: (_) => setState(() {}),
       ),
-      onChanged: (_) => setState(() {}),
     );
     final filtered = _filter != _everything;
+    // a landscape phone has no height for two lines of controls
+    final size = MediaQuery.sizeOf(context);
+    final oneLine =
+        table ||
+        (size.width >= Breakpoints.compact && size.height < _shortHeight);
     final chips = [
-      // narrow panes offer an unused filter as an icon next to the search
-      if (table || filtered) _filterChip(),
+      if (filtered) _filterChip(),
       _GroupChip(
         label: 'All',
         count: total,
@@ -481,26 +517,54 @@ class _TorrentsScreenState extends State<TorrentsScreen>
                 setState(() => _group = _group == group ? null : group),
           ),
     ];
-    if (table) {
+    final buttons = [
+      if (!filtered) // else a chip names the filter and changes it
+        IconButton(
+          tooltip: 'Tag or category',
+          icon: const Icon(Icons.filter_list),
+          onPressed: _pickFilter,
+        ),
+      if (!table) // which sorts by its headings
+        PopupMenuButton<TorrentSort>(
+          tooltip: 'Sort',
+          icon: const Icon(Icons.swap_vert),
+          onSelected: _sortBy,
+          itemBuilder: (_) => [
+            for (final s in TorrentSort.values)
+              CheckedPopupMenuItem(
+                value: s,
+                checked: s == _sort,
+                child: Text(s.menuLabel),
+              ),
+          ],
+        ),
+    ];
+    Widget line({required double start}) => ScrollConfiguration(
+      // a mouse can drag this row too: it has no scrollbar to grab
+      behavior: ScrollConfiguration.of(context).copyWith(
+        scrollbars: false,
+        dragDevices: PointerDeviceKind.values.toSet(),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.only(left: start, right: Space.lg),
+        child: Row(spacing: Space.sm, children: chips),
+      ),
+    );
+    if (oneLine) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
           Space.lg,
-          Space.sm,
-          Space.lg,
-          Space.md,
+          table ? Space.sm : 0,
+          0,
+          table ? Space.md : Space.xs,
         ),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(width: 260, child: search),
-            const SizedBox(width: Space.lg),
-            Expanded(
-              child: Wrap(
-                spacing: Space.sm,
-                runSpacing: Space.sm,
-                children: chips,
-              ),
-            ),
+            SizedBox(width: 220, child: search),
+            const SizedBox(width: Space.xs),
+            ...buttons,
+            Expanded(child: line(start: Space.sm)),
           ],
         ),
       );
@@ -514,41 +578,12 @@ class _TorrentsScreenState extends State<TorrentsScreen>
             children: [
               Expanded(child: search),
               const SizedBox(width: Space.xs),
-              if (!filtered)
-                IconButton(
-                  tooltip: 'Tag or category',
-                  icon: const Icon(Icons.filter_list),
-                  onPressed: _pickFilter,
-                ),
-              PopupMenuButton<TorrentSort>(
-                tooltip: 'Sort',
-                icon: const Icon(Icons.swap_vert),
-                onSelected: _sortBy,
-                itemBuilder: (_) => [
-                  for (final s in TorrentSort.values)
-                    CheckedPopupMenuItem(
-                      value: s,
-                      checked: s == _sort,
-                      child: Text(s.menuLabel),
-                    ),
-                ],
-              ),
+              ...buttons,
             ],
           ),
         ),
         const SizedBox(height: Space.sm),
-        ScrollConfiguration(
-          // a mouse can drag this row too: it has no scrollbar to grab
-          behavior: ScrollConfiguration.of(context).copyWith(
-            scrollbars: false,
-            dragDevices: PointerDeviceKind.values.toSet(),
-          ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: Space.lg),
-            child: Row(spacing: Space.sm, children: chips),
-          ),
-        ),
+        line(start: Space.lg),
         const SizedBox(height: Space.xs),
       ],
     );
@@ -557,13 +592,6 @@ class _TorrentsScreenState extends State<TorrentsScreen>
   Widget _filterChip() {
     final tag = _filter.tag;
     final category = _filter.category;
-    if (tag == null && category == null) {
-      return ActionChip(
-        avatar: const Icon(Icons.filter_list, size: 18),
-        label: const Text('Tag or category'),
-        onPressed: _pickFilter,
-      );
-    }
     return InputChip(
       avatar: Icon(
         tag == null ? Icons.folder_outlined : Icons.label_outline,

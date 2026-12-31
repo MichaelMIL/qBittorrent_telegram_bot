@@ -5,8 +5,10 @@ import 'package:qbit_web/theme/colors.dart';
 enum TorrentGroup {
   downloading,
 
-  /// Seeding or finished.
+  /// Finished, whether it seeds, idles or is paused.
   complete,
+
+  /// Paused before it finished.
   paused,
 
   /// Waiting or doing disk work: queued, checking, allocating, moving.
@@ -54,6 +56,14 @@ class TorrentStateInfo {
 
 const _paused = TorrentStateInfo(TorrentGroup.paused, 'Paused', Icons.pause);
 
+/// Where a finished torrent comes to rest in qBittorrent 5 once it has reached
+/// its share limit, so it must not look like an interrupted download.
+const _completePaused = TorrentStateInfo(
+  TorrentGroup.complete,
+  'Complete · paused',
+  Icons.check,
+);
+
 /// Every state in the qBittorrent Web API. `pausedX` (v4) and `stoppedX` (v5)
 /// are the same thing, so they share one label.
 const torrentStates = <String, TorrentStateInfo>{
@@ -99,8 +109,8 @@ const torrentStates = <String, TorrentStateInfo>{
   ),
   'pausedDL': _paused,
   'stoppedDL': _paused,
-  'pausedUP': _paused,
-  'stoppedUP': _paused,
+  'pausedUP': _completePaused,
+  'stoppedUP': _completePaused,
   'queuedDL': TorrentStateInfo(TorrentGroup.queued, 'Queued', Icons.schedule),
   'queuedUP': TorrentStateInfo(
     TorrentGroup.queued,

@@ -89,7 +89,14 @@ ThemeData _build(ColorScheme scheme, AppColors colors) {
   final toast = dark ? scheme.surfaceContainerHighest : scheme.inverseSurface;
   final onToast = dark ? scheme.onSurface : scheme.onInverseSurface;
 
+  // Where the keyboard is: an outline on controls, a fill on rows (see
+  // FocusRing for the outline of the rows that have one).
+  final focusSide = BorderSide(color: scheme.primary, width: 2);
+  BorderSide? focusRing(Set<WidgetState> states) =>
+      states.contains(WidgetState.focused) ? focusSide : null;
+
   final buttonStyle = ButtonStyle(
+    side: WidgetStateBorderSide.resolveWith(focusRing),
     shape: WidgetStatePropertyAll(mdShape),
     textStyle: WidgetStatePropertyAll(text.labelLarge),
     padding: const WidgetStatePropertyAll(
@@ -115,6 +122,7 @@ ThemeData _build(ColorScheme scheme, AppColors colors) {
   );
 
   return base.copyWith(
+    focusColor: scheme.primary.withValues(alpha: dark ? 0.24 : 0.2),
     appBarTheme: AppBarThemeData(
       backgroundColor: WidgetStateColor.resolveWith(
         (states) => states.contains(WidgetState.scrolledUnder)
@@ -165,11 +173,12 @@ ThemeData _build(ColorScheme scheme, AppColors colors) {
             : scheme.surfaceContainerLow,
       ),
       side: WidgetStateBorderSide.resolveWith(
-        (states) => BorderSide(
-          color: states.contains(WidgetState.selected)
-              ? scheme.primaryContainer
-              : scheme.outlineVariant,
-        ),
+        // the fill alone is hard to tell from the page
+        (states) =>
+            focusRing(states) ??
+            (states.contains(WidgetState.selected)
+                ? BorderSide(color: scheme.primary, width: 1.5)
+                : BorderSide(color: scheme.outlineVariant)),
       ),
       shape: smShape,
       labelStyle: text.labelLarge?.copyWith(
@@ -184,15 +193,26 @@ ThemeData _build(ColorScheme scheme, AppColors colors) {
       deleteIconColor: muted,
       iconTheme: IconThemeData(color: muted, size: 18),
     ),
-    filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
+    filledButtonTheme: FilledButtonThemeData(
+      style: buttonStyle.copyWith(
+        // the primary colour would vanish on the button's own fill
+        side: WidgetStateBorderSide.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? BorderSide(color: scheme.onSurface, width: 2)
+              : null,
+        ),
+      ),
+    ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: buttonStyle.copyWith(
         side: WidgetStateProperty.resolveWith(
-          (states) => BorderSide(
-            color: states.contains(WidgetState.disabled)
-                ? scheme.outlineVariant
-                : scheme.outline,
-          ),
+          (states) =>
+              focusRing(states) ??
+              BorderSide(
+                color: states.contains(WidgetState.disabled)
+                    ? scheme.outlineVariant
+                    : scheme.outline,
+              ),
         ),
       ),
     ),
@@ -204,22 +224,28 @@ ThemeData _build(ColorScheme scheme, AppColors colors) {
       ),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: ButtonStyle(shape: WidgetStatePropertyAll(mdShape)),
+      style: ButtonStyle(
+        shape: WidgetStatePropertyAll(mdShape),
+        side: WidgetStateBorderSide.resolveWith(focusRing),
+      ),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
         shape: WidgetStatePropertyAll(mdShape),
         textStyle: WidgetStatePropertyAll(text.labelLarge),
+        // segments share one outline, so the choice shows in a strong fill
         backgroundColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? scheme.primaryContainer
+          (states) =>
+              states.contains(WidgetState.selected) &&
+                  !states.contains(WidgetState.disabled)
+              ? scheme.primary
               : null,
         ),
         foregroundColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.disabled)
               ? null
               : states.contains(WidgetState.selected)
-              ? scheme.onPrimaryContainer
+              ? scheme.onPrimary
               : scheme.onSurface,
         ),
       ),

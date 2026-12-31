@@ -91,16 +91,7 @@ class StateBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final info = TorrentStateInfo.of(state);
-    final tone = info.group.tone(context);
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: tone.container,
-        borderRadius: BorderRadius.circular(Radii.md),
-      ),
-      child: Icon(info.icon, size: size * 0.55, color: tone.onContainer),
-    );
+    return ToneBadge(info.icon, tone: info.group.tone(context), size: size);
   }
 }
 
@@ -146,9 +137,13 @@ class IconText extends StatelessWidget {
     this.style,
     this.color,
     this.semanticLabel,
+    this.maxLines = 1,
   });
   final IconData? icon;
   final String text;
+
+  /// Ellipsized beyond this; null wraps freely.
+  final int? maxLines;
 
   /// Defaults to `bodySmall`; digits are always tabular.
   final TextStyle? style;
@@ -182,8 +177,8 @@ class IconText extends StatelessWidget {
           child: Text(
             text,
             style: resolved,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
           ),
         ),
       ],

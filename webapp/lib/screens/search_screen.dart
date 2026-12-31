@@ -24,7 +24,8 @@ class SearchScreen extends StatefulWidget {
   State<SearchScreen> createState() => _SearchScreenState();
 }
 
-class _SearchScreenState extends State<SearchScreen> {
+class _SearchScreenState extends State<SearchScreen>
+    with FavoriteMarks<SearchScreen> {
   final _controller = TextEditingController();
   final _focus = FocusNode();
   final _scroll = ScrollController();
@@ -37,6 +38,9 @@ class _SearchScreenState extends State<SearchScreen> {
   ApiException? _error;
   int _seq = 0; // only the newest request may touch the screen
   bool _opened = false;
+
+  @override
+  Iterable<Group> get markedGroups => _page?.groups ?? const [];
 
   @override
   void didChangeDependencies() {
@@ -112,11 +116,17 @@ class _SearchScreenState extends State<SearchScreen> {
       });
     } on ApiException catch (e) {
       if (!mounted || token != _seq) return;
-      if (e.unauthorized) unawaited(AppScope.read(context).connect());
+      AppScope.read(context).onLoadError(e);
       setState(() => _error = e);
     } finally {
       if (mounted && token == _seq) setState(() => _loading = false);
     }
+  }
+
+  void _toPage(int page) {
+    final shown = _shown;
+    if (shown == null) return;
+    unawaited(_run((query: shown.query, cat: shown.cat, page: page)));
   }
 
   @override
@@ -124,8 +134,24 @@ class _SearchScreenState extends State<SearchScreen> {
     final page = _page;
     final shown = _shown;
     final error = _error;
+    final floats = PageAction.floats(context);
+    final action = AppScope.of(context).can('add')
+        ? PageAction(
+            icon: Icons.add,
+            label: 'Magnet / .torrent',
+            onPressed: () => addManually(context),
+          )
+        : null;
+    final pager = page == null || shown == null || page.pages < 2
+        ? null
+        : Pager(page: page.page, pages: page.pages, onPage: _toPage);
+    // next to the filters while there is room for both, else on the page
+    final pagerInBar =
+        MediaQuery.sizeOf(context).width >=
+        MediaQuery.textScalerOf(context).scale(Breakpoints.compact);
     return Scaffold(
       appBar: AppBar(
+        excludeHeaderSemantics: true, // a search field is no heading
         toolbarHeight: 72,
         titleSpacing: Space.lg,
         title: ConstrainedBox(
@@ -137,6 +163,12 @@ class _SearchScreenState extends State<SearchScreen> {
             onClear: _clear,
           ),
         ),
+        actions: [
+          if (action != null && !floats) ...[
+            action,
+            const SizedBox(width: Space.lg),
+          ],
+        ],
         bottom: FilterBar(
           children: [
             SegmentedButton<String>(
@@ -151,24 +183,11 @@ class _SearchScreenState extends State<SearchScreen> {
               showSelectedIcon: false,
               onSelectionChanged: (s) => _setCat(s.first),
             ),
-            if (page != null && shown != null && page.pages > 1)
-              Pager(
-                page: page.page,
-                pages: page.pages,
-                onPage: (p) =>
-                    _run((query: shown.query, cat: shown.cat, page: p)),
-              ),
+            if (pagerInBar) ?pager,
           ],
         ),
       ),
-      floatingActionButton: AppScope.of(context).can('add')
-          ? FloatingActionButton.extended(
-              heroTag: 'search-add',
-              onPressed: () => addManually(context),
-              icon: const Icon(Icons.add),
-              label: const Text('Magnet / .torrent'),
-            )
-          : null,
+      floatingActionButton: floats ? action : null,
       body: _last == null
           ? const _Intro()
           : DataPane(
@@ -196,13 +215,39 @@ class _SearchScreenState extends State<SearchScreen> {
                 groups: page!.groups,
                 controller: _scroll,
                 showCategory: true,
-                header: Text(
-                  'Results for “${page.query}”',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium,
+                header: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: Space.md,
+                  children: [
+                    Semantics(
+                      container: true,
+                      header: true,
+                      liveRegion: true,
+                      child: Text(
+                        'Results for “${page.query}”',
+                        semanticsLabel: page.pages < 2
+                            ? null
+                            : 'Results for “${page.query}”, '
+                                  'page ${page.page} of ${page.pages}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    if (!pagerInBar) ?pager,
+                  ],
                 ),
-                onChanged: () => setState(() {}),
+                // at the end of a page the pager may be out of sight
+                footer: page.page >= page.pages
+                    ? null
+                    : Center(
+                        child: FilledButton.tonal(
+                          onPressed: () => _toPage(page.page + 1),
+                          child: const Text('Next page'),
+                        ),
+                      ),
+                onChanged: () => setState(favoriteMarksAreCurrent),
               ),
             ),
     );
@@ -224,25 +269,29 @@ class _SearchField extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: controller,
-    builder: (context, value, _) => TextField(
-      controller: controller,
-      focusNode: focusNode,
-      textInputAction: TextInputAction.search,
-      onSubmitted: (_) => onSubmit(),
-      decoration: InputDecoration(
-        hintText: 'Search HeBits…',
-        prefixIcon: IconButton(
-          tooltip: 'Start search',
-          icon: const Icon(Icons.search),
-          onPressed: onSubmit,
+    // the hint is gone as soon as there is text; this name stays
+    builder: (context, value, _) => Semantics(
+      label: 'Search HeBits',
+      child: TextField(
+        controller: controller,
+        focusNode: focusNode,
+        textInputAction: TextInputAction.search,
+        onSubmitted: (_) => onSubmit(),
+        decoration: InputDecoration(
+          hintText: 'Search HeBits…',
+          prefixIcon: IconButton(
+            tooltip: 'Start search',
+            icon: const Icon(Icons.search),
+            onPressed: onSubmit,
+          ),
+          suffixIcon: value.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear search',
+                  icon: const Icon(Icons.clear),
+                  onPressed: onClear,
+                ),
         ),
-        suffixIcon: value.text.isEmpty
-            ? null
-            : IconButton(
-                tooltip: 'Clear search',
-                icon: const Icon(Icons.clear),
-                onPressed: onClear,
-              ),
       ),
     ),
   );
@@ -279,14 +328,19 @@ class _Intro extends StatelessWidget {
           child: Column(
             children: [
               const EmptyState(
+                announce: false,
                 icon: Icons.travel_explore,
                 title: 'Find a movie or a series',
                 message: 'Type its name in English or Hebrew, like “fauda”.',
               ),
-              Text(
-                'Marks on posters',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+              Semantics(
+                container: true,
+                header: true,
+                child: Text(
+                  'Marks on posters',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
               const SizedBox(height: Space.md),

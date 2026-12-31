@@ -24,7 +24,11 @@ void showSnack(BuildContext context, String text, {bool error = false}) {
         content: error
             ? Row(
                 children: [
-                  Icon(Icons.error_outline, color: scheme.onError),
+                  Icon(
+                    Icons.error_outline,
+                    color: scheme.onError,
+                    semanticLabel: 'Error',
+                  ),
                   const SizedBox(width: Space.md),
                   Expanded(
                     child: Text(text, style: TextStyle(color: scheme.onError)),
@@ -202,6 +206,84 @@ class Poster extends StatelessWidget {
   }
 }
 
+/// What a page is for, as a button: floating on a phone held upright, in the
+/// app bar where a floating one would lie on the content (wide or short
+/// windows, enlarged text). Give the same one to both places, it shows up in
+/// the right one:
+///
+/// ```dart
+/// final action = PageAction(icon: Icons.sync, label: 'Scan all', …);
+/// return Scaffold(
+///   appBar: AppBar(actions: [if (!PageAction.floats(context)) action]),
+///   floatingActionButton: PageAction.floats(context) ? action : null,
+/// );
+/// ```
+class PageAction extends StatelessWidget {
+  const PageAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    super.key,
+    this.busy = false,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+
+  /// Turning circle instead of the icon.
+  final bool busy;
+
+  static bool floats(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return size.width < Breakpoints.compact &&
+        size.height >= 560 &&
+        MediaQuery.textScalerOf(context).scale(10) <= 13;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glyph = busy
+        ? const SizedBox.square(
+            dimension: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : Icon(icon);
+    if (floats(context)) {
+      final onColor = Theme.of(context).colorScheme.onPrimary;
+      return FloatingActionButton.extended(
+        heroTag: label,
+        onPressed: onPressed,
+        icon: ProgressIndicatorTheme(
+          data: ProgressIndicatorThemeData(color: onColor),
+          child: glyph,
+        ),
+        label: Text(label),
+      );
+    }
+    final roomy =
+        MediaQuery.sizeOf(context).width >=
+        MediaQuery.textScalerOf(context).scale(Breakpoints.compact);
+    return roomy
+        ? FilledButton.icon(
+            onPressed: onPressed,
+            icon: glyph,
+            label: Text(label),
+          )
+        : IconButton.filled(
+            tooltip: label,
+            onPressed: onPressed,
+            // an app bar gives its icon buttons the colour of its title
+            style: IconButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              disabledForegroundColor: Theme.of(
+                context,
+              ).colorScheme.onSurfaceVariant,
+            ),
+            icon: glyph,
+          );
+  }
+}
+
 /// Small pill for markers on top of a poster (freeleech, snatched, …). The dark
 /// scrim is the same in both themes because the artwork behind it is.
 ///
@@ -245,7 +327,17 @@ class Mark extends StatelessWidget {
         ],
       ),
     );
-    return tooltip == null ? chip : Tooltip(message: tooltip, child: chip);
+    if (tooltip == null) return chip;
+    // a label rather than the tooltip's own semantics: merging widgets keep
+    // every label, but only one tooltip
+    return Tooltip(
+      message: tooltip,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: tooltip,
+        child: ExcludeSemantics(child: chip),
+      ),
+    );
   }
 }
 
@@ -277,7 +369,7 @@ class TitleText extends StatelessWidget {
   );
 }
 
-/// Prev / “page / pages” / next, used by search and browse.
+/// Prev / “page / pages” / next, for search results.
 class Pager extends StatelessWidget {
   const Pager({
     required this.page,
@@ -298,7 +390,11 @@ class Pager extends StatelessWidget {
         icon: const Icon(Icons.chevron_left),
         onPressed: page > 1 ? () => onPage(page - 1) : null,
       ),
-      Text('$page / $pages'),
+      Text(
+        '$page / $pages',
+        semanticsLabel: 'Page $page of $pages',
+        style: Theme.of(context).textTheme.bodyMedium?.tabular,
+      ),
       IconButton(
         tooltip: 'Next page',
         icon: const Icon(Icons.chevron_right),
@@ -328,7 +424,11 @@ class SectionTitle extends StatelessWidget {
           const SizedBox(width: Space.sm),
         ],
         Expanded(
-          child: Text(text, style: Theme.of(context).textTheme.titleMedium),
+          child: Semantics(
+            container: true,
+            header: true,
+            child: Text(text, style: Theme.of(context).textTheme.titleMedium),
+          ),
         ),
         ?trailing,
       ],

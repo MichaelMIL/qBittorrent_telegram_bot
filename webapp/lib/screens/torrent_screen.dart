@@ -14,6 +14,8 @@ import 'package:qbit_web/widgets/page_title.dart';
 import 'package:qbit_web/widgets/polling.dart';
 import 'package:qbit_web/widgets/sheets.dart';
 
+const double _maxWidth = 1120;
+
 /// One torrent: live progress and speeds, pause/resume, tags, category,
 /// removal.
 class TorrentScreen extends StatefulWidget {
@@ -29,6 +31,7 @@ class _TorrentScreenState extends State<TorrentScreen>
   Torrent? _t;
   ApiException? _error;
   bool _gone = false;
+  bool _over = false; // removed or refused: asking again changes nothing
   int _seq = 0; // stale-response guard, also bumped by edits
 
   @override
@@ -38,7 +41,7 @@ class _TorrentScreenState extends State<TorrentScreen>
   Future<void> poll() => _load();
 
   Future<void> _load() async {
-    if (_gone) return;
+    if (_over) return;
     final state = AppScope.read(context);
     final token = ++_seq;
     final asOf = state.toggles.clock;
@@ -53,17 +56,20 @@ class _TorrentScreenState extends State<TorrentScreen>
       });
     } on ApiException catch (e) {
       if (!mounted || token != _seq) return;
-      if (e.unauthorized) unawaited(state.connect());
+      state.onLoadError(e);
       setState(() {
         _error = e;
         _gone = e.status == 404;
+        _over = _gone || e.forbidden;
+        if (e.forbidden) _t = null; // no longer this login's to see
       });
     }
   }
 
-  Future<void> _retry() {
+  void _retry() {
     setState(() => _error = null);
-    return _load();
+    _over = false;
+    restartPolling();
   }
 
   Future<void> _toggle(Torrent t) async {
@@ -154,7 +160,7 @@ class _TorrentScreenState extends State<TorrentScreen>
       () => api.delete('/api/torrents/${widget.hash}', {'files': '$files'}),
     );
     if (res == null || !mounted) return;
-    stopPolling();
+    _over = true;
     showSnack(
       context,
       '${res['name']} removed${files ? ', files deleted' : ' (files kept)'}.',
@@ -168,7 +174,10 @@ class _TorrentScreenState extends State<TorrentScreen>
     return PageTitle(
       title: _t?.name ?? 'Torrent',
       child: Scaffold(
-        appBar: AppBar(title: const Text('Torrent')),
+        appBar: const ContentAppBar(
+          maxWidth: _maxWidth,
+          title: Text('Torrent'),
+        ),
         body: ListenableBuilder(
           listenable: toggles,
           builder: (context, _) => _body(context),
@@ -219,7 +228,7 @@ class _TorrentScreenState extends State<TorrentScreen>
         if (error != null) StaleBanner(onRetry: _load),
         Expanded(
           child: ContentWidth(
-            maxWidth: 1120,
+            maxWidth: _maxWidth,
             padding: const EdgeInsets.all(Space.lg),
             builder: (context, padding) => LayoutBuilder(
               builder: (context, box) {
@@ -277,7 +286,13 @@ class _Section extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (title != null) ...[
-            Text(title!, style: Theme.of(context).textTheme.titleMedium),
+            Semantics(
+              header: true,
+              child: Text(
+                title!,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
             const SizedBox(height: Space.md),
           ],
           child,
@@ -557,6 +572,8 @@ class _Facts extends StatelessWidget {
       if (t.completionOn > 0) ('Completed', date(t.completionOn)),
       if (t.savePath.isNotEmpty) ('Saved in', t.savePath),
       ('Hash', t.hash),
+      // unlike the chip above: exactly what qBittorrent says
+      if (t.state.isNotEmpty) ('qBittorrent state', t.state),
     ];
     return _Section(
       title: 'Details',
@@ -639,7 +656,7 @@ class _Skeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Shimmer(
     child: ContentWidth(
-      maxWidth: 1120,
+      maxWidth: _maxWidth,
       padding: const EdgeInsets.all(Space.lg),
       builder: (_, padding) => ListView(
         physics: const NeverScrollableScrollPhysics(),

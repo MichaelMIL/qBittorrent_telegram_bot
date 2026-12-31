@@ -55,6 +55,10 @@ class DataPane extends StatelessWidget {
   /// Overrides the banner text for older content after a failed refresh.
   final String? staleMessage;
 
+  /// Clearly in the background, while its secondary text stays readable
+  /// (4.5:1 in both themes).
+  static const _dimmedOpacity = 0.82;
+
   @override
   Widget build(BuildContext context) {
     final failure = error;
@@ -84,19 +88,23 @@ class DataPane extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               AnimatedOpacity(
-                opacity: dimmed ? 0.45 : 1,
+                opacity: dimmed ? _dimmedOpacity : 1,
                 duration: Motion.fast,
                 child: content,
               ),
               if (busy)
-                const Positioned(
+                Positioned(
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: LinearProgressIndicator(
-                    minHeight: 3,
-                    borderRadius: BorderRadius.zero,
-                    semanticsLabel: 'Loading',
+                  child: Semantics(
+                    container: true,
+                    liveRegion: true,
+                    child: const LinearProgressIndicator(
+                      minHeight: 3,
+                      borderRadius: BorderRadius.zero,
+                      semanticsLabel: 'Loading',
+                    ),
                   ),
                 ),
             ],

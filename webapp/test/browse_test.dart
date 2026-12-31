@@ -2,6 +2,7 @@
 // infinite scroll (including the stale-response guard), refresh, genre
 // filter, per-category and per-tab state, error/empty states and the
 // tile → detail round trip.
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/screens/browse_screen.dart';
@@ -10,6 +11,7 @@ import 'package:qbit_web/widgets/common.dart';
 import 'package:qbit_web/widgets/group_grid.dart';
 
 import 'fake_server.dart';
+import 'fonts.dart';
 import 'harness.dart';
 
 /// Scope a finder to the browse screen: every other screen stays mounted in
@@ -32,8 +34,9 @@ Future<AppState> openBrowse(
   WidgetTester tester,
   FakeServer server, {
   Size size = const Size(1200, 800),
+  double scale = 1,
 }) async {
-  final state = await boot(tester, server, size: size);
+  final state = await boot(tester, server, size: size, textScale: scale);
   await login(tester, state, server);
   await settle(tester, 20);
   return state;
@@ -49,6 +52,7 @@ Future<void> scrollToBottom(WidgetTester tester) async {
 void main() {
   late FakeServer server;
 
+  setUpAll(loadAppFonts); // what fits below a poster depends on them
   setUp(() async {
     server = FakeServer();
     await server.start();
@@ -151,6 +155,99 @@ void main() {
     expect(inBrowse(find.text('9')), findsOneWidget);
     expect(mark(Icons.eco_outlined), findsNWidgets(2));
 
+    await finish(tester, state);
+  });
+
+  for (final (size, scale) in const [
+    (Size(844, 390), 1.0),
+    (Size(844, 390), 2.0),
+    (Size(390, 844), 2.0),
+  ]) {
+    final at = '${size.width.toInt()}x${size.height.toInt()} at ${scale}x text';
+    testWidgets('small posters keep the release count and seeders: $at', (
+      tester,
+    ) async {
+      server.browseFill = 6;
+      final state = await openBrowse(tester, server, size: size, scale: scale);
+      expect(tester.takeException(), isNull);
+      final top = find.ancestor(
+        of: find.text('Series Top 1 (2015)'),
+        matching: find.byType(GroupTile),
+      );
+      for (final text in [RegExp(r'4 rel(eases|\.)$'), RegExp(r'^707$')]) {
+        final line = find.descendant(
+          of: top,
+          matching: find.textContaining(text),
+        );
+        expect(line, findsOneWidget);
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.descendant(of: line, matching: find.byType(RichText)),
+        );
+        expect(paragraph.didExceedMaxLines, isFalse, reason: '$text is cut');
+        // and not below the edge of the tile
+        expect(
+          tester.getRect(line).bottom,
+          lessThanOrEqualTo(tester.getRect(top).bottom + 0.5),
+        );
+      }
+      await finish(tester, state);
+    });
+  }
+
+  testWidgets('a failed genre change is not mixed with the old genre', (
+    tester,
+  ) async {
+    server
+      ..browsePages = 3
+      ..browseFill = 30;
+    final state = await openBrowse(tester, server);
+    server.browseStatus = 502;
+    await tester.tap(find.byTooltip('Filter by genre'));
+    await animate(tester);
+    await tester.tap(find.text('Comedy'));
+    await settle(tester);
+    final banner = inBrowse(
+      find.text("Couldn't load Comedy — still showing all genres"),
+    );
+    expectVisible(banner);
+
+    // the server is back, but only Retry may ask it: for page 1
+    server.browseStatus = 200;
+    final before = server.browseCalls.length;
+    await scrollToBottom(tester);
+    expect(server.browseCalls, hasLength(before));
+    expectVisible(banner);
+    expectVisible(inBrowse(find.text('32 titles')));
+
+    await tester.tap(inBrowse(find.byTooltip('Retry')));
+    await settle(tester, 20);
+    expect(server.browseCalls[before], 'series/1');
+    expect(server.browseGenres[before], 'קומדיה');
+    expect(banner, findsNothing);
+    expectVisible(inBrowse(find.text('32 titles')));
+    await scrollToBottom(tester);
+    expect(server.browseCalls.last, 'series/2');
+    expect(server.browseGenres.last, 'קומדיה');
+    await finish(tester, state);
+  });
+
+  testWidgets('a series unstarred on another page loses its star here', (
+    tester,
+  ) async {
+    final state = await openBrowse(tester, server);
+    expect(mark(Icons.star), findsOneWidget);
+    await openPage(tester, 'Library');
+    await settle(tester);
+    // the fake's list of favorites does not have it
+    state.bumpFavorites();
+    await settle(tester);
+    expect(server.count('GET /api/favorites'), 0); // nobody is looking
+
+    await openPage(tester, 'Browse');
+    await settle(tester);
+    expect(mark(Icons.star), findsNothing);
+    expect(server.count('GET /api/favorites'), 1);
+    expect(server.browseCalls, ['series/1']); // the feed itself is not reloaded
     await finish(tester, state);
   });
 

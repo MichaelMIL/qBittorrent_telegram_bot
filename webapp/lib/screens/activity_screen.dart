@@ -57,7 +57,7 @@ class _ActivityScreenState extends State<ActivityScreen>
       });
     } on ApiException catch (e) {
       if (!mounted || token != _seq) return;
-      if (e.unauthorized) unawaited(AppScope.read(context).connect());
+      AppScope.read(context).onLoadError(e);
       setState(() {
         _error = e;
         _busy = false;
@@ -122,7 +122,8 @@ class _ActivityScreenState extends State<ActivityScreen>
     final events = _events;
     final unread = events?.any((e) => !e.read) ?? false;
     final screen = Scaffold(
-      appBar: AppBar(
+      appBar: ContentAppBar(
+        maxWidth: 1040,
         title: const Text('Activity'),
         actions: [
           if (unread)

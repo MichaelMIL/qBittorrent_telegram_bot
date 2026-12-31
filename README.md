@@ -111,7 +111,8 @@ qbit_web/
   server.py            app factory; runs inside the bot's loop or standalone
 tests/                 backend tests against a fake qBittorrent 4.6 / 5.1 / 5.3
                        (pip install pytest httpx && python -m pytest tests)
-webapp/                Flutter web app (lib/, test/; build with flutter build web)
+webapp/                Flutter web app (lib/, test/; build with flutter build web,
+                       needs Flutter 3.47 or newer)
 data/                  runtime state (git-ignored): history.json,
                        favorites.json, qbit_cache.json, bot_settings.json,
                        watch.json, series_defaults.json, notified.json,

@@ -484,8 +484,10 @@ class _MagnetDialogState extends State<_MagnetDialog> {
 
   void _submit() {
     final link = _link.text.trim();
-    if (link.toLowerCase().startsWith('magnet:')) {
-      return Navigator.pop(context, link);
+    const scheme = 'magnet:';
+    if (link.toLowerCase().startsWith(scheme)) {
+      // the server only knows the scheme in lower case
+      return Navigator.pop(context, scheme + link.substring(scheme.length));
     }
     setState(() => _error = 'A magnet link starts with “magnet:”');
   }

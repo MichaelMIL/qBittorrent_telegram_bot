@@ -44,7 +44,13 @@ Future<T?> showPicker<T>(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: Theme.of(ctx).textTheme.titleLarge),
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      title,
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                  ),
                   if (subtitle != null)
                     Text(
                       subtitle,
@@ -100,6 +106,8 @@ Future<T?> showPicker<T>(
   }
   return showModalBottomSheet<T>(
     context: context,
+    // over the navigation too, like the dialog
+    useRootNavigator: true,
     showDragHandle: true,
     isScrollControlled: true,
     useSafeArea: true,

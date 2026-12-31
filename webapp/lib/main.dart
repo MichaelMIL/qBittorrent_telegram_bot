@@ -29,6 +29,12 @@ void main() {
 class _FadeUpTransitions extends PageTransitionsBuilder {
   const _FadeUpTransitions();
 
+  static final CurveTween _ease = CurveTween(curve: Curves.easeOutCubic);
+  static final Animatable<Offset> _rise = Tween(
+    begin: const Offset(0, 0.02),
+    end: Offset.zero,
+  ).chain(_ease);
+
   @override
   Duration get transitionDuration => const Duration(milliseconds: 220);
 
@@ -41,18 +47,10 @@ class _FadeUpTransitions extends PageTransitionsBuilder {
     Widget child,
   ) {
     if (MediaQuery.disableAnimationsOf(context)) return child;
-    final curved = CurvedAnimation(
-      parent: animation,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
     return FadeTransition(
-      opacity: curved,
+      opacity: animation.drive(_ease),
       child: SlideTransition(
-        position: Tween(
-          begin: const Offset(0, 0.02),
-          end: Offset.zero,
-        ).animate(curved),
+        position: animation.drive(_rise),
         child: child,
       ),
     );
@@ -261,6 +259,9 @@ enum _NavStyle {
 /// asks the server for nothing before that) and then kept, with its scroll
 /// position and results. Pages that are not showing have [TickerMode] off,
 /// which is their cue to stop polling.
+///
+/// Details (a torrent, a release group) open in a navigator of their own, so
+/// the rail stays next to them; on phones they cover the bottom bar.
 class Shell extends StatefulWidget {
   const Shell({super.key});
 
@@ -275,7 +276,19 @@ class _ShellState extends State<Shell> {
   /// Pages to return to with the browser's Back button, oldest first.
   final List<String> _trail = [];
 
+  /// Hold on to the pages and what is open above them while the navigation
+  /// around them changes form (a rotated phone, a resized window).
+  final GlobalKey<NavigatorState> _navigator = GlobalKey();
+  final GlobalKey _pagesKey = GlobalKey();
+
+  /// Whether something is open above the pages.
+  bool _covered = false;
+
+  void _closeDetails() =>
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+
   void _open(_Destination d) {
+    _closeDetails();
     if (d.page == _page) return;
     setState(() {
       _trail
@@ -292,7 +305,20 @@ class _ShellState extends State<Shell> {
     }
   }
 
-  void _back() => setState(() => _page = _trail.removeLast());
+  void _back() {
+    if (_covered) {
+      _navigator.currentState?.maybePop();
+    } else if (_trail.isNotEmpty) {
+      setState(() => _page = _trail.removeLast());
+    }
+  }
+
+  bool _onNavigation(NavigationNotification notification) {
+    if (notification.canHandlePop != _covered) {
+      setState(() => _covered = notification.canHandlePop);
+    }
+    return false;
+  }
 
   Future<void> _more(List<_Destination> pages, _Destination current) async {
     final state = AppScope.read(context);
@@ -343,6 +369,14 @@ class _ShellState extends State<Shell> {
       (d) => d.page == _page,
       orElse: () => allowed.first,
     );
+    if (_page != current.page && _covered) {
+      // what is open belongs to the page that just went away
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).popUntil((route) => route.isFirst); // dialogs
+        _closeDetails();
+      });
+    }
     _page = current.page;
     _visited
       ..add(_page)
@@ -350,6 +384,7 @@ class _ShellState extends State<Shell> {
     _trail.removeWhere((page) => !_visited.contains(page));
 
     final pages = _TabFade(
+      key: _pagesKey,
       page: _page,
       child: IndexedStack(
         index: _destinations.indexOf(current),
@@ -369,24 +404,47 @@ class _ShellState extends State<Shell> {
     );
 
     final style = _NavStyle.of(context);
+    final bar = style == _NavStyle.bar;
+    final content = NotificationListener<NavigationNotification>(
+      onNotification: _onNavigation,
+      child: Navigator(
+        key: _navigator,
+        onDidRemovePage: (_) {},
+        pages: [
+          MaterialPage<void>(
+            child: bar
+                ? Scaffold(
+                    body: pages,
+                    bottomNavigationBar: _bar(allowed, current),
+                  )
+                : pages,
+          ),
+        ],
+      ),
+    );
     return ShellNav(
       goTo: _goTo,
       child: PopScope(
-        canPop: _trail.isEmpty,
+        canPop: _trail.isEmpty && !_covered,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _back();
         },
-        child: style == _NavStyle.bar
-            ? Scaffold(
-                body: pages,
-                bottomNavigationBar: _bar(allowed, current),
-              )
+        child: bar
+            ? content
             : Scaffold(
                 body: Row(
                   children: [
-                    _rail(style, allowed, current),
+                    // Tab goes through the whole rail, then the whole page
+                    FocusTraversalGroup(child: _rail(style, allowed, current)),
                     const VerticalDivider(width: 1),
-                    Expanded(child: pages),
+                    Expanded(
+                      // a node of its own: a route blocks the semantics of
+                      // what was painted before it, here the rail
+                      child: Semantics(
+                        container: true,
+                        child: FocusTraversalGroup(child: content),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -568,7 +626,7 @@ class _ShellState extends State<Shell> {
 /// Short fade when another tab comes up: [child] shows the new page at once,
 /// so only the incoming half of a "fade through" is needed.
 class _TabFade extends StatefulWidget {
-  const _TabFade({required this.page, required this.child});
+  const _TabFade({required this.page, required this.child, super.key});
   final String page;
   final Widget child;
 

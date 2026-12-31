@@ -273,7 +273,7 @@ void main() {
     expectVisible(find.text('Media NAS · TS-464'));
     expectVisible(find.textContaining('2 alerts · reported'));
     expectVisible(find.text('Slot 2 · WD Red 8TB'));
-    expectVisible(find.text('61 °C'));
+    expectVisible(find.text('61 °C, hot'));
     expectVisible(find.text('DataVol1'));
     expectVisible(find.textContaining('93.6% used'));
     expectVisible(find.text('Volume DataVol1 is 94% full'));

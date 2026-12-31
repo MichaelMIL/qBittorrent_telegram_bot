@@ -240,6 +240,86 @@ void main() {
     await finish(tester, state);
   });
 
+  testWidgets(
+    'a user-access switch shows what was saved without a new status',
+    (
+      tester,
+    ) async {
+      final state = await boot(tester, server, size: const Size(1280, 2600));
+      await login(tester, state, server);
+      await openPage(tester, 'Settings');
+      await settle(tester);
+      server.failing.add('GET /api/status');
+      final library = find.widgetWithText(SwitchListTile, 'Library');
+      expect(tester.widget<SwitchListTile>(library).value, isFalse);
+      await tester.tap(library);
+      await settle(tester);
+      expect(server.userPages['library'], isTrue);
+      expect(tester.widget<SwitchListTile>(library).value, isTrue);
+      expect(state.status!.userPages['library'], isTrue);
+      await finish(tester, state);
+    },
+  );
+
+  testWidgets('a switch tapped twice never shows a value in between', (
+    tester,
+  ) async {
+    final state = await boot(tester, server, size: const Size(1280, 2600));
+    await login(tester, state, server);
+    await openPage(tester, 'Settings');
+    await settle(tester);
+    server.delays['PATCH /api/settings'] = const Duration(milliseconds: 150);
+    server.calls.clear();
+    final scan = find.widgetWithText(
+      SwitchListTile,
+      'Auto-scan Plex after downloads',
+    );
+    bool shown() => tester.widget<SwitchListTile>(scan).value;
+    expect(shown(), isFalse);
+    // on, off, on, off: the second and third are out of date when their turn
+    // comes, so they are never sent
+    for (final want in [true, false, true, false]) {
+      await tester.tap(scan);
+      await tester.pump();
+      expect(shown(), want);
+    }
+    for (var i = 0; i < 40; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      );
+      await tester.pump();
+      expect(shown(), isFalse);
+    }
+    expect(server.settings['auto_plex_scan'], isFalse);
+    expect(server.count('PATCH /api/settings'), 2);
+
+    // the Plex page reads the switch from the status: no need to wait for it
+    await tester.tap(scan);
+    await settle(tester);
+    expect(state.status!.settings.autoPlexScan, isTrue);
+    await finish(tester, state);
+  });
+
+  testWidgets('of two overlapping status answers the newer one counts', (
+    tester,
+  ) async {
+    final state = await boot(tester, server);
+    await login(tester, state, server);
+    server.delays['GET /api/status'] = const Duration(milliseconds: 200);
+    server.userPages['plex'] = true;
+    await tester.runAsync(() async {
+      final old = state.refreshStatus();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      state.applySettings(
+        server.settings,
+        userPages: {...server.userPages, 'plex': false},
+      );
+      await old;
+    });
+    expect(state.status!.userPages['plex'], isFalse);
+    await finish(tester, state);
+  });
+
   testWidgets('the password can be shown, and Enter logs in', (tester) async {
     final state = await boot(tester, server);
     TextField field() => tester.widget<TextField>(find.byType(TextField).last);

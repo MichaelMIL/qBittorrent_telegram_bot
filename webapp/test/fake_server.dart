@@ -101,6 +101,9 @@ class FakeServer {
   /// Canned answers instead of the built-in ones.
   final Map<String, Object> answers = {};
 
+  /// The last JSON body of each call that had one.
+  final Map<String, Map<String, dynamic>> bodies = {};
+
   /// Server-side delay of GET /api/search by its `q`.
   final Map<String, Duration> searchDelay = {};
 
@@ -135,6 +138,7 @@ class FakeServer {
     final json = isJson
         ? jsonDecode(body) as Map<String, dynamic>
         : <String, dynamic>{};
+    if (isJson) bodies['$method $path'] = json;
 
     Future<void> send(Object data, {int status = 200}) async {
       req.response.statusCode = status;

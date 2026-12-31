@@ -12,6 +12,14 @@ import 'package:qbit_web/widgets/password_form.dart';
 /// What a maintenance action reports back.
 typedef _Outcome = ({String text, bool ok});
 
+/// One tap on a control; compared by identity.
+class _Change {
+  _Change(this.shown);
+
+  /// What the control shows meanwhile.
+  final Object shown;
+}
+
 /// Server status, tunables (applied immediately, persisted by the backend),
 /// category to Plex library map, HeBits cookie, maintenance actions.
 class SettingsScreen extends StatefulWidget {
@@ -32,8 +40,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// Label of the maintenance action that is running (one at a time).
   String? _running;
 
-  /// Changes on their way to the server, shown as if already made.
-  final Map<String, Object> _pending = {};
+  /// The newest change of each control still on its way to the server, shown
+  /// as if already made.
+  final Map<String, _Change> _pending = {};
+
+  /// Reading and saving the settings happen one after the other. Every answer
+  /// has all the settings, so of two at once the later could bring back what
+  /// the other had just changed.
+  Future<void> _queue = Future.value();
 
   @override
   void initState() {
@@ -41,9 +55,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     unawaited(_load());
   }
 
-  Future<void> _load() async {
+  Future<void> _enqueue(Future<void> Function() step) {
+    final done = _queue.then((_) async {
+      if (mounted) await step();
+    });
+    _queue = done.catchError((Object _) {}); // the next step still runs
+    return done;
+  }
+
+  Future<void> _load() {
+    unawaited(AppScope.read(context).refreshStatus());
+    return _enqueue(_fetch);
+  }
+
+  Future<void> _fetch() async {
     final state = AppScope.read(context);
-    unawaited(state.refreshStatus());
     try {
       final data = await state.api.get('/api/settings');
       if (!mounted) return;
@@ -61,7 +87,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
     } on ApiException catch (e) {
       if (!mounted) return;
-      if (e.unauthorized) unawaited(state.connect());
+      state.onLoadError(e);
       setState(() => _error = e);
     }
   }
@@ -94,27 +120,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String slot,
     required Object shown,
   }) async {
-    final state = AppScope.read(context);
-    setState(() => _pending[slot] = shown);
-    final data = await guard(
-      context,
-      () => state.api.patch('/api/settings', {'key': key, 'value': value}),
-    );
-    // user pages are part of the status, so wait for it before letting go
-    if (data != null) await state.refreshStatus();
-    if (!mounted) return;
-    setState(() {
-      if (data != null) {
-        _settings = AppSettings.fromJson(jsonMap(data['settings']));
+    final change = _Change(shown);
+    setState(() => _pending[slot] = change);
+    await _enqueue(() async {
+      // tapped again while this one was waiting its turn
+      if (_pending[slot] != change) return;
+      final state = AppScope.read(context);
+      final data = state.settingsUnlocked
+          ? await guard(
+              context,
+              () => state.api.patch('/api/settings', {
+                'key': key,
+                'value': value,
+              }),
+            )
+          : null; // the change before this one found the settings locked
+      if (!mounted) return;
+      final saved = data == null ? null : jsonMap(data['settings']);
+      if (saved != null) {
+        // the user-access switches show the status, not the settings
+        final pages = saved['user_pages'];
+        state.applySettings(
+          saved,
+          userPages: key == 'user_pages' && pages is Json ? pages : null,
+        );
       }
-      _pending.remove(slot);
+      setState(() {
+        if (saved != null) _settings = AppSettings.fromJson(saved);
+        if (_pending[slot] == change) _pending.remove(slot);
+      });
     });
   }
 
-  T _shown<T extends Object>(String slot, T saved) => switch (_pending[slot]) {
-    final T value => value,
-    _ => saved,
-  };
+  T _shown<T extends Object>(String slot, T saved) =>
+      switch (_pending[slot]?.shown) {
+        final T value => value,
+        _ => saved,
+      };
 
   Future<void> _run(
     String label,
@@ -237,7 +279,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final error = _error;
 
     return Scaffold(
-      appBar: AppBar(
+      appBar: ContentAppBar(
+        maxWidth: 760,
         title: const Text('Settings'),
         actions: [
           if (state.settingsLocked)
@@ -620,38 +663,41 @@ class _ControlRow extends StatelessWidget {
         if (subtitle != null) Text(subtitle!, style: tile.subtitleTextStyle),
       ],
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: Space.lg,
-        vertical: Space.md,
-      ),
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final stacked =
-              box.maxWidth < MediaQuery.textScalerOf(context).scale(300);
-          return Row(
-            crossAxisAlignment: stacked
-                ? CrossAxisAlignment.start
-                : CrossAxisAlignment.center,
-            children: [
-              Icon(icon, color: tile.iconColor),
-              const SizedBox(width: Space.md), // where ListTile puts its text
-              Expanded(
-                child: stacked
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          text,
-                          const SizedBox(height: Space.sm),
-                          control,
-                        ],
-                      )
-                    : text,
-              ),
-              if (!stacked) ...[const SizedBox(width: Space.lg), control],
-            ],
-          );
-        },
+    return Semantics(
+      container: true, // or the whole card is read as one paragraph
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.lg,
+          vertical: Space.md,
+        ),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final stacked =
+                box.maxWidth < MediaQuery.textScalerOf(context).scale(300);
+            return Row(
+              crossAxisAlignment: stacked
+                  ? CrossAxisAlignment.start
+                  : CrossAxisAlignment.center,
+              children: [
+                Icon(icon, color: tile.iconColor),
+                const SizedBox(width: Space.md), // where ListTile puts its text
+                Expanded(
+                  child: stacked
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            text,
+                            const SizedBox(height: Space.sm),
+                            control,
+                          ],
+                        )
+                      : text,
+                ),
+                if (!stacked) ...[const SizedBox(width: Space.lg), control],
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -741,7 +787,9 @@ class _StatusCard extends StatelessWidget {
       _Fact(
         Icons.movie_filter_outlined,
         'Plex',
-        text: status.plexUrl.replaceFirst(RegExp('^https?://'), ''),
+        text:
+            '${status.plexUrl.replaceFirst(RegExp('^https?://'), '')} · '
+            '${status.plexAuth == 'token' ? 'with token' : 'LAN, no token'}',
       ),
       _Fact(
         Icons.cookie_outlined,
@@ -898,7 +946,7 @@ class _LockedViewState extends State<_LockedView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: const ContentAppBar(maxWidth: 760, title: Text('Settings')),
       body: FormCard(
         children: [
           Icon(

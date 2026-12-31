@@ -9,6 +9,9 @@ import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/common.dart';
 import 'package:qbit_web/widgets/polling.dart';
 
+/// Room from which disks and volumes go side by side.
+const _besideWidth = 760.0;
+
 /// Disk health and storage usage of the QNAP, as reported by the agent that
 /// runs next to it (agent/qnap_agent.py). Reloads by itself while visible.
 class NasScreen extends StatefulWidget {
@@ -33,13 +36,6 @@ class _NasScreenState extends State<NasScreen> with VisiblePolling<NasScreen> {
   @override
   Future<void> poll() => _load();
 
-  /// Polls now and at the current [pollInterval], which the mixin only reads
-  /// when it starts its timer.
-  void _restartPolling() {
-    stopPolling();
-    didChangeDependencies();
-  }
-
   Future<void> _load({bool byUser = false}) async {
     final token = ++_seq;
     final before = pollInterval;
@@ -54,13 +50,13 @@ class _NasScreenState extends State<NasScreen> with VisiblePolling<NasScreen> {
       });
     } on ApiException catch (e) {
       if (!mounted || token != _seq) return;
-      if (e.unauthorized) unawaited(AppScope.read(context).connect());
+      AppScope.read(context).onLoadError(e);
       setState(() {
         _error = e;
         _busy = false;
       });
     }
-    if (pollInterval != before) _restartPolling();
+    if (pollInterval != before) restartPolling();
   }
 
   /// Ask the agent(s) for a fresh report and wait for it to arrive.
@@ -102,7 +98,8 @@ class _NasScreenState extends State<NasScreen> with VisiblePolling<NasScreen> {
     final view = _view;
     final hasAgents = view != null && view.agents.isNotEmpty;
     return Scaffold(
-      appBar: AppBar(
+      appBar: ContentAppBar(
+        maxWidth: 1160,
         title: const Text('NAS'),
         actions: [
           if (hasAgents)
@@ -121,7 +118,7 @@ class _NasScreenState extends State<NasScreen> with VisiblePolling<NasScreen> {
         error: _error,
         busy: _busy || _asking,
         onRefresh: _load,
-        skeleton: const SkeletonList(maxWidth: 1160),
+        skeleton: const _ReportSkeleton(),
         empty: hasAgents
             ? null
             : EmptyState(
@@ -155,6 +152,70 @@ class _NasScreenState extends State<NasScreen> with VisiblePolling<NasScreen> {
       ),
     );
   }
+}
+
+/// Placeholder with the overview, disks and volumes of an [_AgentReport].
+class _ReportSkeleton extends StatelessWidget {
+  const _ReportSkeleton();
+
+  static const _section = Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: EdgeInsets.fromLTRB(16, 20, 16, 8),
+        child: SkeletonBox(width: 110, height: 22),
+      ),
+      SkeletonPanel(
+        child: Column(
+          children: [
+            SkeletonRow(),
+            Divider(),
+            SkeletonRow(),
+            Divider(),
+            SkeletonRow(),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) => Shimmer(
+    child: ContentWidth(
+      maxWidth: 1160,
+      padding: const EdgeInsets.fromLTRB(Space.lg, Space.sm, Space.lg, 0),
+      builder: (context, padding) => ListView(
+        primary: false,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: padding,
+        children: [
+          const SkeletonPanel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SkeletonRow(),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, Space.lg),
+                  child: SkeletonBox(width: 260, height: 30),
+                ),
+              ],
+            ),
+          ),
+          LayoutBuilder(
+            builder: (context, box) => box.maxWidth >= _besideWidth
+                ? const Row(
+                    spacing: Space.md,
+                    children: [
+                      Expanded(child: _section),
+                      Expanded(child: _section),
+                    ],
+                  )
+                : _section,
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Asks the agent for a new report; just an icon on phones.
@@ -267,7 +328,7 @@ class _AgentReport extends StatelessWidget {
         ],
         if (report.ok)
           LayoutBuilder(
-            builder: (context, box) => box.maxWidth >= 760
+            builder: (context, box) => box.maxWidth >= _besideWidth
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: Space.md,
@@ -494,49 +555,52 @@ class _DiskRow extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
     final d = disk;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: Space.lg,
-        vertical: Space.md,
-      ),
-      child: Row(
-        spacing: Space.md,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return Semantics(
+      container: true, // one stop per disk
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.lg,
+          vertical: Space.md,
+        ),
+        child: Row(
+          spacing: Space.md,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Slot ${d.slot} · ${d.model}',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  Text(
+                    [
+                      if (d.type.isNotEmpty) d.type.toUpperCase(),
+                      if (d.capacity.isNotEmpty) d.capacity,
+                      if (d.serial.isNotEmpty) 'S/N ${d.serial}',
+                    ].join(' · '),
+                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              spacing: Space.xs,
               children: [
-                Text(
-                  'Slot ${d.slot} · ${d.model}',
-                  style: theme.textTheme.titleSmall,
-                ),
-                Text(
-                  [
-                    if (d.type.isNotEmpty) d.type.toUpperCase(),
-                    if (d.capacity.isNotEmpty) d.capacity,
-                    if (d.serial.isNotEmpty) 'S/N ${d.serial}',
-                  ].join(' · '),
-                  style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                ),
+                HealthChip(d.health),
+                if (d.tempC != null)
+                  IconText(
+                    Icons.thermostat,
+                    hot ? '${d.tempC} °C, hot' : '${d.tempC} °C',
+                    semanticLabel: 'Temperature',
+                    style: theme.textTheme.labelMedium,
+                    color: hot ? context.appColors.bad.color : muted,
+                  ),
               ],
             ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            spacing: Space.xs,
-            children: [
-              HealthChip(d.health),
-              if (d.tempC != null)
-                IconText(
-                  Icons.thermostat,
-                  '${d.tempC} °C',
-                  semanticLabel: hot ? 'Too hot' : 'Temperature',
-                  style: theme.textTheme.labelMedium,
-                  color: hot ? context.appColors.bad.color : muted,
-                ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -558,70 +622,79 @@ class _VolumeRow extends StatelessWidget {
     final muted = theme.textTheme.bodySmall?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
-    return Padding(
-      padding: const EdgeInsets.all(Space.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            spacing: Space.sm,
-            children: [
-              Expanded(
-                child: Text(v.label, style: theme.textTheme.titleSmall),
-              ),
-              if (v.status.isNotEmpty) HealthChip(v.status),
-            ],
-          ),
-          const SizedBox(height: Space.md),
-          AnimatedProgressBar(
-            value: (used ?? 0) / 100,
-            height: 10,
-            label: '${v.label} used space',
-            color: used == null
-                ? null
-                : used >= limit
-                ? colors.bad.color
-                : used >= limit - 10
-                ? colors.warn.color
-                : colors.ok.color,
-          ),
-          const SizedBox(height: Space.sm),
-          if (used == null)
-            Text('Usage unknown', style: muted)
-          else
-            Wrap(
-              spacing: Space.md,
+    // the bar's colour, and the word that says the same
+    final (tone, word) = used == null
+        ? (null, null)
+        : used >= limit
+        ? (colors.bad, 'Almost full')
+        : used >= limit - 10
+        ? (colors.warn, 'Filling up')
+        : (colors.ok, null);
+    return Semantics(
+      container: true, // one stop per volume
+      child: Padding(
+        padding: const EdgeInsets.all(Space.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              spacing: Space.sm,
               children: [
-                Text(
-                  '${used.toStringAsFixed(1)}% used',
-                  style: theme.textTheme.titleSmall?.tabular,
+                Expanded(
+                  child: Text(v.label, style: theme.textTheme.titleSmall),
                 ),
-                Text(
-                  '${fmtSize(v.freeBytes)} free of ${fmtSize(v.totalBytes)}',
-                  style: muted?.tabular,
-                ),
+                if (v.status.isNotEmpty) HealthChip(v.status),
               ],
             ),
-          if (v.folders.isNotEmpty) ...[
             const SizedBox(height: Space.md),
-            for (final f in v.folders.take(6))
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
-                  spacing: Space.md,
-                  children: [
-                    Icon(
-                      Icons.folder_outlined,
-                      size: 16,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    Expanded(child: TitleText(f.name, maxLines: 1)),
-                    Text(fmtSize(f.usedBytes), style: muted?.tabular),
-                  ],
-                ),
+            AnimatedProgressBar(
+              value: (used ?? 0) / 100,
+              height: 10,
+              label: '${v.label} used space',
+              color: tone?.color,
+            ),
+            const SizedBox(height: Space.sm),
+            if (used == null)
+              Text('Usage unknown', style: muted)
+            else
+              Wrap(
+                spacing: Space.md,
+                runSpacing: Space.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (tone != null && word != null)
+                    ToneChip(word, tone: tone, icon: Icons.warning_amber),
+                  Text(
+                    '${used.toStringAsFixed(1)}% used',
+                    style: theme.textTheme.titleSmall?.tabular,
+                  ),
+                  Text(
+                    '${fmtSize(v.freeBytes)} free of ${fmtSize(v.totalBytes)}',
+                    style: muted?.tabular,
+                  ),
+                ],
               ),
+            if (v.folders.isNotEmpty) ...[
+              const SizedBox(height: Space.md),
+              for (final f in v.folders.take(6))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    spacing: Space.md,
+                    children: [
+                      Icon(
+                        Icons.folder_outlined,
+                        size: 16,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      Expanded(child: TitleText(f.name)),
+                      Text(fmtSize(f.usedBytes), style: muted?.tabular),
+                    ],
+                  ),
+                ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }

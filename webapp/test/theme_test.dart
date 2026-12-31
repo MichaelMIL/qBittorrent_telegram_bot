@@ -60,6 +60,43 @@ void main() {
         aa('outline', s.outline, s.surface, 3);
       });
 
+      test('selected and focused controls stand out from the page', () {
+        const selected = {WidgetState.selected};
+        const focused = {WidgetState.focused};
+        BorderSide? side(
+          WidgetStateProperty<BorderSide?>? p,
+          Set<WidgetState> s,
+        ) => p?.resolve(s);
+
+        final chip = theme.chipTheme.side! as WidgetStateBorderSide;
+        aa('selected chip', side(chip, selected)!.color, s.surface, 3);
+        final segment = theme.segmentedButtonTheme.style!;
+        final fill = segment.backgroundColor!.resolve(selected)!;
+        aa('selected segment', fill, s.surface, 3);
+        aa(
+          'selected segment text',
+          segment.foregroundColor!.resolve(selected)!,
+          fill,
+        );
+
+        for (final (name, property) in [
+          ('chip', chip),
+          ('icon button', theme.iconButtonTheme.style!.side),
+          ('text button', theme.textButtonTheme.style!.side),
+          ('outlined button', theme.outlinedButtonTheme.style!.side),
+          ('filled button', theme.filledButtonTheme.style!.side),
+        ]) {
+          final ring = side(property, focused)!;
+          expect(ring.width, 2, reason: name);
+          aa('focused $name', ring.color, s.surface, 3);
+        }
+
+        // the fill of a focused row leaves its text readable
+        final row = Color.alphaBlend(theme.focusColor, s.surface);
+        aa('text on a focused row', s.onSurface, row);
+        aa('muted text on a focused row', s.onSurfaceVariant, row);
+      });
+
       test('uses the bundled fonts', () {
         final style = theme.textTheme.bodyMedium!;
         expect(style.fontFamily, appFontFamily);

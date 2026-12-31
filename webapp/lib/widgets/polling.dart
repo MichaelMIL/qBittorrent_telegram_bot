@@ -58,6 +58,13 @@ mixin VisiblePolling<T extends StatefulWidget> on State<T> {
     _timer = null;
   }
 
+  /// Starts over with a poll right now and a full [pollInterval] after it.
+  /// For when that interval, or what [poll] asks for, has just changed.
+  void restartPolling() {
+    stopPolling();
+    if (mounted) _update();
+  }
+
   void _update() {
     if (!_shown || !_foreground) return stopPolling();
     if (_timer != null) return;

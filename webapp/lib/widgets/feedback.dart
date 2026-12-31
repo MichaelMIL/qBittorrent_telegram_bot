@@ -175,6 +175,88 @@ class SkeletonList extends StatelessWidget {
   );
 }
 
+/// Placeholder outlined like a `Card` around [child]'s [SkeletonBox]es.
+class SkeletonPanel extends StatelessWidget {
+  const SkeletonPanel({required this.child, super.key});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+      borderRadius: BorderRadius.circular(Radii.md),
+    ),
+    child: child,
+  );
+}
+
+/// Full-pane loading state for a page of cards: [count] outlined copies of
+/// [card] in the columns `SliverCardGrid` would give them, below [header].
+///
+/// ```dart
+/// skeleton: const SkeletonCards(card: SkeletonRow())
+/// ```
+class SkeletonCards extends StatelessWidget {
+  const SkeletonCards({
+    required this.card,
+    super.key,
+    this.header,
+    this.count = 6,
+    this.minWidth = 360,
+    this.maxWidth = 1160,
+  });
+  final Widget card;
+  final Widget? header;
+  final int count;
+  final double minWidth;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) => Shimmer(
+    child: CustomScrollView(
+      primary: false,
+      physics: const NeverScrollableScrollPhysics(),
+      slivers: [
+        SliverContentWidth(
+          maxWidth: maxWidth,
+          padding: const EdgeInsets.fromLTRB(Space.lg, Space.sm, Space.lg, 0),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              if (header != null)
+                SliverPadding(
+                  padding: const EdgeInsets.only(bottom: Space.md),
+                  sliver: SliverToBoxAdapter(child: header),
+                ),
+              SliverCardGrid(
+                minWidth: minWidth,
+                itemCount: count,
+                itemBuilder: (_, _) => SkeletonPanel(child: card),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Whether the caption below a poster gives its seeders a line of their own:
+/// on the small posters of a landscape phone, or with enlarged text, they
+/// would leave no room for the number of releases.
+bool stackedPosterCaption(BuildContext context) =>
+    MediaQuery.sizeOf(context).height < 480 ||
+    MediaQuery.textScalerOf(context).scale(10) > 12.5;
+
+/// Metrics of a poster grid, with room for [stackedPosterCaption].
+PosterGridDelegate posterTiles(BuildContext context) {
+  final base = PosterGridDelegate.of(context);
+  if (!stackedPosterCaption(context)) return base;
+  return PosterGridDelegate(
+    textHeight: base.textHeight + MediaQuery.textScalerOf(context).scale(17),
+    maxTileWidth: base.maxTileWidth,
+  );
+}
+
 /// Full-pane loading state for a poster grid (same metrics as `GroupGrid`).
 ///
 /// ```dart
@@ -193,7 +275,7 @@ class SkeletonGrid extends StatelessWidget {
         horizontal: Space.lg,
         vertical: Space.md,
       ),
-      gridDelegate: PosterGridDelegate.of(context),
+      gridDelegate: posterTiles(context),
       itemCount: count,
       itemBuilder: (_, _) => const SkeletonCard(),
     ),
@@ -219,6 +301,7 @@ class EmptyState extends StatelessWidget {
     this.message,
     this.actionLabel,
     this.onAction,
+    this.announce = true,
   }) : assert(
          onAction == null || actionLabel != null,
          'an action needs a label',
@@ -229,6 +312,10 @@ class EmptyState extends StatelessWidget {
   final String? actionLabel;
   final VoidCallback? onAction;
 
+  /// Read out by screen readers when it appears: it answers a question. Off
+  /// for a hint that was there from the start.
+  final bool announce;
+
   @override
   Widget build(BuildContext context) => _PaneMessage(
     icon: icon,
@@ -237,6 +324,7 @@ class EmptyState extends StatelessWidget {
     message: message,
     actionLabel: actionLabel,
     onAction: onAction,
+    announce: announce,
   );
 }
 
@@ -264,16 +352,13 @@ class ErrorState extends StatelessWidget {
   final String retryLabel;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    liveRegion: true,
-    child: _PaneMessage(
-      icon: icon,
-      tone: context.appColors.bad,
-      title: title,
-      message: message,
-      actionLabel: retryLabel,
-      onAction: onRetry,
-    ),
+  Widget build(BuildContext context) => _PaneMessage(
+    icon: icon,
+    tone: context.appColors.bad,
+    title: title,
+    message: message,
+    actionLabel: retryLabel,
+    onAction: onRetry,
   );
 }
 
@@ -285,9 +370,11 @@ class _PaneMessage extends StatelessWidget {
     this.message,
     this.actionLabel,
     this.onAction,
+    this.announce = true,
   });
   final IconData icon;
   final Tone tone;
+  final bool announce;
   final String? title;
   final String? message;
   final String? actionLabel;
@@ -315,22 +402,31 @@ class _PaneMessage extends StatelessWidget {
                 child: Icon(icon, size: 32, color: tone.onContainer),
               ),
               const SizedBox(height: Space.lg),
-              if (title != null)
-                Text(
-                  title!,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium,
+              // around the text itself: a live region without a label of its
+              // own announces nothing on the web
+              Semantics(
+                container: true,
+                liveRegion: announce,
+                child: Column(
+                  spacing: Space.xs,
+                  children: [
+                    if (title != null)
+                      Text(
+                        title!,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    if (message != null)
+                      Text(
+                        message!,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
                 ),
-              if (title != null && message != null)
-                const SizedBox(height: Space.xs),
-              if (message != null)
-                Text(
-                  message!,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
+              ),
               if (onAction != null) ...[
                 const SizedBox(height: Space.lg),
                 FilledButton.tonal(

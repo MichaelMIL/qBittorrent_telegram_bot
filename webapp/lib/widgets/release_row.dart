@@ -52,72 +52,79 @@ class ReleaseRow extends StatelessWidget {
         button: true,
         child: Material(
           type: MaterialType.transparency,
-          child: InkWell(
-            onTap: onTap,
-            child: Padding(
-              padding: padding,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Tooltip(
-                    message: local?.label ?? 'Add to qBittorrent',
-                    child: ToneBadge(
-                      local?.icon ?? Icons.add,
-                      tone: local == null
-                          ? Tone(
-                              theme.colorScheme.primary,
-                              theme.colorScheme.primaryContainer,
-                              theme.colorScheme.onPrimaryContainer,
-                            )
-                          : localTone(context, local),
+          child: FocusRing(
+            builder: (context, node) => InkWell(
+              focusNode: node,
+              onTap: onTap,
+              child: Padding(
+                padding: padding,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Tooltip(
+                      message: local?.label ?? 'Add to qBittorrent',
+                      child: ToneBadge(
+                        local?.icon ?? Icons.add,
+                        tone: local == null
+                            ? Tone(
+                                theme.colorScheme.primary,
+                                theme.colorScheme.primaryContainer,
+                                theme.colorScheme.onPrimaryContainer,
+                              )
+                            : localTone(context, local),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: Space.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: Space.xs,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: Space.sm,
-                          children: [
-                            Expanded(
-                              child: Wrap(
-                                spacing: Space.sm,
-                                runSpacing: Space.xs,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text(
-                                    headline.isEmpty
-                                        ? 'Unknown quality'
-                                        : headline,
-                                    style: theme.textTheme.titleMedium?.tabular,
-                                  ),
-                                  if (r.free)
-                                    ToneChip('Freeleech', tone: colors.warn),
-                                  if (local != null)
-                                    ToneChip(
-                                      local.shortLabel,
-                                      tone: localTone(context, local),
+                    const SizedBox(width: Space.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: Space.xs,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: Space.sm,
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  spacing: Space.sm,
+                                  runSpacing: Space.xs,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      headline.isEmpty
+                                          ? 'Unknown quality'
+                                          : headline,
+                                      style:
+                                          theme.textTheme.titleMedium?.tabular,
                                     ),
-                                  if (r.snatched)
-                                    ToneChip('Snatched', tone: colors.neutral),
-                                ],
+                                    if (r.free)
+                                      ToneChip('Freeleech', tone: colors.warn),
+                                    if (local != null)
+                                      ToneChip(
+                                        local.shortLabel,
+                                        tone: localTone(context, local),
+                                      ),
+                                    if (r.snatched)
+                                      ToneChip(
+                                        'Snatched',
+                                        tone: colors.neutral,
+                                      ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Text(
-                              fmtSize(r.size),
-                              style: theme.textTheme.titleSmall?.tabular,
-                            ),
-                          ],
-                        ),
-                        TitleText(r.title, maxLines: 2, style: muted),
-                        ReleaseStats(release: r, style: muted),
-                      ],
+                              Text(
+                                fmtSize(r.size),
+                                style: theme.textTheme.titleSmall?.tabular,
+                              ),
+                            ],
+                          ),
+                          TitleText(r.title, maxLines: 2, style: muted),
+                          ReleaseStats(release: r, style: muted),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

@@ -38,14 +38,20 @@ class _CatState {
 
   bool get hasMore => loaded < pages;
 
+  /// [groups] answer another question than the one the chip asks: the genre
+  /// just picked is still loading, or failed to.
+  bool get outdated => genre != shownGenre;
+
   /// The next page failed to load, as opposed to a refresh.
   bool get moreFailed => error != null && errorPage > 1;
 
   /// English label of the active genre filter, if there is one.
-  String? get genreLabel => genre == null
+  String? get genreLabel => labelOf(genre);
+
+  String? labelOf(String? tag) => tag == null
       ? null
-      : genres.where((g) => g.tag == genre).map((g) => g.label).firstOrNull ??
-            genre;
+      : genres.where((g) => g.tag == tag).map((g) => g.label).firstOrNull ??
+            tag;
 }
 
 /// Newest uploads on HeBits, one tab per category, filtered by genre, loading
@@ -57,11 +63,15 @@ class BrowseScreen extends StatefulWidget {
   State<BrowseScreen> createState() => _BrowseScreenState();
 }
 
-class _BrowseScreenState extends State<BrowseScreen> {
+class _BrowseScreenState extends State<BrowseScreen>
+    with FavoriteMarks<BrowseScreen> {
   String _cat = 'series';
   final Map<String, _CatState> _state = {
     for (final (id, _) in browseCats) id: _CatState(),
   };
+
+  @override
+  Iterable<Group> get markedGroups => _state.values.expand((s) => s.groups);
 
   @override
   void didChangeDependencies() {
@@ -95,6 +105,9 @@ class _BrowseScreenState extends State<BrowseScreen> {
     // after a failed load-more, only the footer's Retry asks again (scrolling
     // would otherwise hammer a dead server)
     if (s.busy || !s.hasMore || (s.moreFailed && !retry)) return;
+    // the next page of one genre does not belong below another one: that takes
+    // page 1, which the banner's Retry asks for
+    if (s.outdated) return;
     await _fetch(cat, page: s.loaded + 1);
   }
 
@@ -143,7 +156,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
       });
     } on ApiException catch (e) {
       if (!mounted || token != s.seq) return;
-      if (e.unauthorized) unawaited(AppScope.read(context).connect());
+      AppScope.read(context).onLoadError(e);
       setState(() {
         s
           ..error = e
@@ -273,7 +286,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
                 onRefresh: () => _refresh(id, pulled: true),
                 onRetryMore: () => _loadMore(id, retry: true),
                 onScroll: (n) => _onScroll(id, n),
-                onChanged: () => setState(() {}),
+                onChanged: () => setState(favoriteMarksAreCurrent),
               ),
             ),
         ],
@@ -306,7 +319,11 @@ class _Feed extends StatelessWidget {
       error: s.moreFailed ? null : s.error,
       onRefresh: onRefresh,
       busy: refreshing && !s.pulled,
-      dimmed: refreshing && s.genre != s.shownGenre,
+      dimmed: refreshing && s.outdated,
+      staleMessage: s.outdated
+          ? "Couldn't load ${s.genreLabel ?? 'all genres'} — still showing "
+                '${s.labelOf(s.shownGenre) ?? 'all genres'}'
+          : null,
       skeleton: const SkeletonGrid(),
       empty: s.groups.isNotEmpty
           ? null
@@ -344,11 +361,15 @@ class _FeedEnd extends StatelessWidget {
     if (state.moreFailed) {
       return Column(
         children: [
-          Text(
-            state.error!.message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.error,
+          Semantics(
+            container: true,
+            liveRegion: true,
+            child: Text(
+              state.error!.message,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.error,
+              ),
             ),
           ),
           const SizedBox(height: Space.sm),
@@ -356,7 +377,15 @@ class _FeedEnd extends StatelessWidget {
         ],
       );
     }
-    if (state.hasMore) return const SizedBox(height: 48); // scroll trigger
+    if (state.hasMore) {
+      final loading = state.busy && state.fetching > 1;
+      return Semantics(
+        container: true,
+        liveRegion: loading,
+        label: loading ? 'Loading more titles' : null,
+        child: const SizedBox(height: 48), // scroll trigger
+      );
+    }
     return Padding(
       padding: const EdgeInsets.all(Space.lg),
       child: Text(

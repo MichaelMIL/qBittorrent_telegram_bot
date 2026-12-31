@@ -385,13 +385,13 @@ class PlexSection {
     _ => Icons.folder_outlined,
   };
 
-  /// What the library holds, in words.
+  /// What kind of library it is, in words.
   String get typeLabel => switch (type) {
-    'movie' => 'Movies',
-    'show' => 'TV shows',
-    'artist' => 'Music',
-    'photo' => 'Photos',
-    _ => type,
+    'movie' => 'Movie library',
+    'show' => 'TV library',
+    'artist' => 'Music library',
+    'photo' => 'Photo library',
+    _ => 'Library',
   };
 
   String get label => title;

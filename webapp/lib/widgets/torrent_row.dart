@@ -50,11 +50,11 @@ enum TorrentSort {
 /// Column widths shared by [TorrentTableHeader] and the table form of
 /// [TorrentRow], growing with the system text size.
 abstract final class TorrentColumns {
-  static const double _progress = 168;
-  static const double _size = 84;
-  static const double _speed = 100;
-  static const double _eta = 80;
-  static const double _ratio = 60;
+  static const double _progress = 156;
+  static const double _size = 80;
+  static const double _speed = 88;
+  static const double _eta = 76;
+  static const double _ratio = 56;
   static const double action = 48;
 
   /// Whether a pane this wide has room for the table.
@@ -117,19 +117,27 @@ class TorrentTableHeader extends StatelessWidget {
       );
       return Semantics(
         button: true,
-        selected: active,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(Radii.sm),
-          onTap: () => onSort(column),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: Space.md),
-            child: Row(
-              mainAxisAlignment: end
-                  ? MainAxisAlignment.end
-                  : MainAxisAlignment.start,
-              children: end
-                  ? [arrow, const SizedBox(width: 2), label]
-                  : [label, const SizedBox(width: 2), arrow],
+        label: active
+            ? '${column.column}, sorted ${up ? 'ascending' : 'descending'}'
+            : 'Sort by ${column.column.toLowerCase()}',
+        child: FocusRing(
+          radius: Radii.sm,
+          builder: (context, node) => InkWell(
+            focusNode: node,
+            borderRadius: BorderRadius.circular(Radii.sm),
+            onTap: () => onSort(column),
+            child: ExcludeSemantics(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Row(
+                  mainAxisAlignment: end
+                      ? MainAxisAlignment.end
+                      : MainAxisAlignment.start,
+                  children: end
+                      ? [arrow, const SizedBox(width: 2), label]
+                      : [label, const SizedBox(width: 2), arrow],
+                ),
+              ),
             ),
           ),
         ),
@@ -256,9 +264,15 @@ class TorrentRow extends StatelessWidget {
           ),
         ),
       ),
-      child: InkWell(
-        onTap: onTap,
-        child: table ? _tableRow(context, theme) : _tile(context, theme),
+      child: Semantics(
+        button: true,
+        child: FocusRing(
+          builder: (context, node) => InkWell(
+            focusNode: node,
+            onTap: onTap,
+            child: table ? _tableRow(context, theme) : _tile(context, theme),
+          ),
+        ),
       ),
     );
   }
@@ -269,7 +283,11 @@ class TorrentRow extends StatelessWidget {
     color: paused
         ? theme.colorScheme.primary
         : theme.colorScheme.onSurfaceVariant,
-    icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+    icon: Icon(
+      paused ? Icons.play_arrow : Icons.pause,
+      // read after the tooltip: "Pause" alone does not say what
+      semanticLabel: torrent.name,
+    ),
     onPressed: onToggle,
   );
 
@@ -343,6 +361,8 @@ class TorrentRow extends StatelessWidget {
                           ? info.label
                           : '${info.label} · ${fmtPercent(t.progress)}',
                       color: info.group.tone(context).color,
+                      // the percentage at its end must never be cut off
+                      maxLines: null,
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -421,7 +441,7 @@ class TorrentRow extends StatelessWidget {
               excludeFromSemantics: true,
               child: TitleText(
                 t.name,
-                maxLines: 1,
+                maxLines: 2,
                 style: theme.textTheme.bodyLarge?.copyWith(
                   fontWeight: FontWeight.w500,
                 ),
@@ -437,11 +457,12 @@ class TorrentRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Expanded(
                   child: Text(
                     info.label,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: info.group.tone(context).color,

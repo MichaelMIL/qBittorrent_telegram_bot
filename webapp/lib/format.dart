@@ -1,7 +1,5 @@
 // Formatting helpers mirroring qbit_bot/utils.py so both UIs read the same.
 
-import 'package:qbit_web/torrent_state.dart';
-
 String fmtSize(num n) {
   var v = n.toDouble();
   for (final unit in const ['B', 'KiB', 'MiB', 'GiB', 'TiB']) {
@@ -46,7 +44,3 @@ String fmtDateTime(DateTime t) {
   final year = t.year == now.year ? '' : '/${t.year}';
   return '${two(t.day)}/${two(t.month)}$year $time';
 }
-
-/// Human label of a qBittorrent state; see torrent_state.dart for its icon and
-/// colour group.
-String stateName(String state) => TorrentStateInfo.of(state).label;

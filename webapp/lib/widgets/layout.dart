@@ -4,6 +4,8 @@ import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/theme/tokens.dart';
 
+export 'package:qbit_web/widgets/focus_ring.dart';
+
 /// Window width class, see [Breakpoints].
 enum WindowSize { compact, medium, expanded }
 
@@ -66,6 +68,72 @@ class ContentWidth extends StatelessWidget {
   );
 }
 
+/// An [AppBar] whose title, actions and [bottom] line up with a centred column
+/// of content [maxWidth] wide, instead of sitting at the edges of a wide
+/// window. Use the same [maxWidth] as the [ContentWidth] below it.
+///
+/// ```dart
+/// Scaffold(
+///   appBar: ContentAppBar(maxWidth: 760, title: const Text('Settings')),
+///   body: ContentWidth(maxWidth: 760, …),
+/// )
+/// ```
+class ContentAppBar extends StatelessWidget implements PreferredSizeWidget {
+  const ContentAppBar({
+    required this.title,
+    super.key,
+    this.actions = const [],
+    this.bottom,
+    this.maxWidth = 900,
+    this.toolbarHeight,
+  });
+  final Widget title;
+  final List<Widget> actions;
+  final PreferredSizeWidget? bottom;
+  final double maxWidth;
+  final double? toolbarHeight;
+
+  @override
+  Size get preferredSize =>
+      AppBar(toolbarHeight: toolbarHeight, bottom: bottom).preferredSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final back = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final side = contentInsets(box.maxWidth, maxWidth: maxWidth).left;
+        // the back arrow hangs in the margin where there is one
+        final leading = math.max<double>(kToolbarHeight, side);
+        return AppBar(
+          toolbarHeight: toolbarHeight,
+          automaticallyImplyLeading: false,
+          leadingWidth: leading,
+          leading: back
+              ? Padding(
+                  padding: EdgeInsets.only(left: leading - kToolbarHeight),
+                  child: const BackButton(),
+                )
+              : null,
+          titleSpacing: Space.lg + (back ? 0 : side),
+          title: title,
+          actionsPadding: EdgeInsets.only(right: side),
+          actions: actions,
+          bottom: bottom == null
+              ? null
+              : PreferredSize(
+                  preferredSize: bottom!.preferredSize,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: side),
+                    child: bottom,
+                  ),
+                ),
+        );
+      },
+    );
+  }
+}
+
 /// [ContentWidth] for a single sliver of a [CustomScrollView]. A narrow text
 /// sliver and a full-width grid can then share one scroll view.
 ///
@@ -97,12 +165,9 @@ class SliverContentWidth extends StatelessWidget {
 }
 
 /// Poster grid metrics shared by the real grid and its skeleton, so content
-/// does not shift when it replaces the placeholder.
+/// does not shift when it replaces the placeholder. Get one from
+/// [PosterGridDelegate.of], which knows the text size.
 ///
-/// Assumes normal text size; prefer [PosterGridDelegate.of] where there is a
-/// context.
-const posterGridDelegate = PosterGridDelegate();
-
 /// As many columns as fit at up to [maxTileWidth] each. Tiles are a 2:3 poster
 /// with [textHeight] below it, so artwork is never cropped and lines up across
 /// a row whatever the titles are.
@@ -200,22 +265,5 @@ class SliverCardGrid extends StatelessWidget {
         },
       );
     },
-  );
-}
-
-/// Caps the width of content that does NOT scroll (a form, a single card).
-///
-/// Never wrap a scroll view in this: the wheel then does nothing over the
-/// side margins and the scrollbar ends up mid-page. Use [ContentWidth].
-class Constrained extends StatelessWidget {
-  const Constrained({required this.child, super.key, this.maxWidth = 900});
-  final Widget child;
-  final double maxWidth;
-  @override
-  Widget build(BuildContext context) => Center(
-    child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxWidth),
-      child: child,
-    ),
   );
 }

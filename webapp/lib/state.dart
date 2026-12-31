@@ -22,7 +22,9 @@ class AppState extends ChangeNotifier {
   bool connected = false; // server reachable and (if needed) logged in
   String? connectError;
   Status? status;
-  String _statusJson = ''; // last answer, to skip no-op rebuilds
+  Json _statusJson = const {};
+  String _statusText = ''; // last answer, to skip no-op rebuilds
+  int _statusSeq = 0; // stale-response guard, also bumped by local changes
   Timer? _poll;
   AppLifecycleListener? _lifecycle;
   bool _foreground = true;
@@ -143,18 +145,24 @@ class AppState extends ChangeNotifier {
 
   /// Returns whether anything changed.
   bool _setStatus(Json json) {
+    _statusSeq++; // whatever is still under way is older than this
     final encoded = jsonEncode(json);
-    if (status != null && encoded == _statusJson) return false;
-    _statusJson = encoded;
+    if (status != null && encoded == _statusText) return false;
+    _statusText = encoded;
+    _statusJson = json;
     status = Status.fromJson(json);
     return true;
   }
 
   Future<void> refreshStatus() async {
     if (!connected) return;
+    final token = ++_statusSeq;
     try {
-      if (_setStatus(await api.get('/api/status'))) notifyListeners();
+      final json = await api.get('/api/status');
+      if (token != _statusSeq || !connected) return;
+      if (_setStatus(json)) notifyListeners();
     } on ApiException catch (e) {
+      if (token != _statusSeq) return;
       if (e.unauthorized) {
         connected = false;
         api.token = '';
@@ -162,6 +170,27 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  /// Takes over [settings], as answered by the request that saved them, into
+  /// the status other screens go by. [userPages] when that is what was saved.
+  void applySettings(Json settings, {Json? userPages}) {
+    if (status == null) return;
+    final json = {
+      ..._statusJson,
+      'settings': settings,
+      'user_pages': ?userPages,
+    };
+    if (_setStatus(json)) notifyListeners();
+  }
+
+  /// What a failed background load says about the session: every screen's
+  /// `_load` reports its error here (user actions go through `guard`).
+  void onLoadError(ApiException e) {
+    if (e.unauthorized) unawaited(connect());
+    if (e.settingsLocked) lockSettings();
+    // the admin changed what this login may open: update the navigation
+    if (e.forbidden) unawaited(refreshStatus());
   }
 
   void _schedulePoll() {
@@ -174,14 +203,6 @@ class AppState extends ChangeNotifier {
           if (_foreground) unawaited(refreshStatus());
         },
       );
-    }
-  }
-
-  /// Signal that something changed the badge count (events read, etc.).
-  void bumpUnread(int unread) {
-    final s = status;
-    if (s != null && s.unreadEvents != unread) {
-      unawaited(refreshStatus());
     }
   }
 
