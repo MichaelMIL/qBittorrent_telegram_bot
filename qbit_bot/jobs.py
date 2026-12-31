@@ -17,7 +17,7 @@ import requests
 from . import config
 from .hebits import HebitsError, hebits_download, hebits_search
 from .plex import PlexError, plex_refresh, plex_sections
-from .qbit import decorate_local_status, fetch_qbit_torrents, qb
+from .qbit import add_torrent, decorate_local_status, fetch_qbit_torrents, qb
 from .storage import (
     add_watch,
     load_favorites,
@@ -282,7 +282,7 @@ async def completion_notifier(app=None):
                     remove_watch(info_hash)
                 continue
 
-            if t.progress >= 1 and t.state not in SETTLING_STATES:
+            if t.progress >= 1 and t.state not in SETTLING_STATES + ERROR_STATES:
                 auto_scan = settings["auto_plex_scan"]
                 sent = await notify(
                     app,
@@ -389,9 +389,7 @@ def auto_add_new(new: list, default: dict, series: str) -> tuple[list, list]:
                 kwargs["tags"] = default["tag"]
             if default.get("category"):
                 kwargs["category"] = default["category"]
-            result = qb().torrents_add(torrent_files=data, **kwargs)
-            if result != "Ok.":
-                raise RuntimeError(f"qBittorrent said {result!r}")
+            info_hash = add_torrent(torrent_files=data, **kwargs)
         except Exception as e:
             log.warning("auto-add failed for %s: %s", pick["title"], e)
             remaining += [(k, t) for t in releases]
@@ -399,7 +397,7 @@ def auto_add_new(new: list, default: dict, series: str) -> tuple[list, list]:
         log.info("auto-added %s (%s)", pick["title"], series)
         added.append(pick)
         try:
-            info_hash = torrent_info_hash(data)
+            info_hash = info_hash or torrent_info_hash(data)
             record_history(pick["id"], info_hash, pick["title"])
             add_watch(info_hash, pick["title"], list(config.ALLOWED_USER_IDS))
         except (ValueError, OSError) as e:

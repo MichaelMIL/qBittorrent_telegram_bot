@@ -109,6 +109,8 @@ qbit_bot/
 qbit_web/
   api.py               FastAPI JSON API over the qbit_bot services
   server.py            app factory; runs inside the bot's loop or standalone
+tests/                 backend tests against a fake qBittorrent 4.6 / 5.1 / 5.3
+                       (pip install pytest httpx && python -m pytest tests)
 webapp/                Flutter web app (lib/, test/; build with flutter build web)
 data/                  runtime state (git-ignored): history.json,
                        favorites.json, qbit_cache.json, bot_settings.json,
@@ -147,6 +149,11 @@ python bot.py
 ```
 
 The bot refuses to start with an empty `ALLOWED_USER_IDS`.
+
+Works with qBittorrent 4.6 through 5.3. When you update qBittorrent, run
+`pip install -U -r requirements.txt` and restart the bot: qBittorrent 5.2
+changed its login, and `qbittorrent-api` releases older than 2025.11 can't sign
+in to it at all.
 
 ### 4. HeBits session cookie (for search)
 

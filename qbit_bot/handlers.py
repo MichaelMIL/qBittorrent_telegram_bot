@@ -23,7 +23,13 @@ from .hebits import (
 )
 from .jobs import collect_new_episodes, render_note, watch_plex_scan
 from .plex import PlexError, plex_refresh, plex_sections
-from .qbit import decorate_local_status, fetch_qbit_torrents, qb
+from .qbit import (
+    TorrentRejected,
+    add_torrent,
+    decorate_local_status,
+    fetch_qbit_torrents,
+    qb,
+)
 from .storage import (
     add_watch,
     get_notified,
@@ -69,6 +75,20 @@ log = logging.getLogger("qbit-bot")
 
 # ------------------------------------------------------------------ auth
 
+def _error_text(e: Exception) -> str:
+    # qBittorrent's connection errors are requests exceptions too, and its
+    # login/HTTP errors are connection errors: most specific first
+    if isinstance(e, qbittorrentapi.exceptions.LoginFailed):
+        return "qBittorrent login failed — check QBIT_USERNAME / QBIT_PASSWORD."
+    if isinstance(e, qbittorrentapi.exceptions.HTTPError):
+        return f"qBittorrent error: {str(e) or e.__class__.__name__}"
+    if isinstance(e, qbittorrentapi.exceptions.APIConnectionError):
+        return "Can't reach qBittorrent. Is the Web UI enabled and the host reachable?"
+    if isinstance(e, requests.RequestException):
+        return f"HeBits request failed: {e.__class__.__name__}"
+    return str(e)
+
+
 def restricted(func):
     @wraps(func)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -90,28 +110,10 @@ def restricted(func):
             return
         try:
             return await func(update, context)
-        except (HebitsError, PlexError) as e:
-            msg = f"❌ {e}"
+        except (HebitsError, PlexError, requests.RequestException) as e:
+            msg = f"❌ {_error_text(e)}"
             if update.callback_query:
                 await update.callback_query.answer(msg[:190], show_alert=True)
-            elif update.message:
-                await update.message.reply_text(msg)
-        except requests.RequestException as e:
-            msg = f"❌ HeBits request failed: {e.__class__.__name__}"
-            if update.callback_query:
-                await update.callback_query.answer(msg, show_alert=True)
-            elif update.message:
-                await update.message.reply_text(msg)
-        except qbittorrentapi.exceptions.APIConnectionError:
-            msg = "❌ Can't reach qBittorrent. Is the Web UI enabled and the host reachable?"
-            if update.callback_query:
-                await update.callback_query.answer(msg, show_alert=True)
-            elif update.message:
-                await update.message.reply_text(msg)
-        except qbittorrentapi.exceptions.LoginFailed:
-            msg = "❌ qBittorrent login failed — check QBIT_USERNAME / QBIT_PASSWORD."
-            if update.callback_query:
-                await update.callback_query.answer(msg, show_alert=True)
             elif update.message:
                 await update.message.reply_text(msg)
 
@@ -527,25 +529,26 @@ async def do_add(
     if category:
         kwargs["category"] = category
 
-    def _add():
-        client = qb()
-        if "magnet" in pending:
-            return client.torrents_add(urls=pending["magnet"], **kwargs)
-        return client.torrents_add(torrent_files=pending["file"], **kwargs)
-
-    result = await asyncio.to_thread(_add)
+    if "magnet" in pending:
+        kwargs["urls"] = pending["magnet"]
+    else:
+        kwargs["torrent_files"] = pending["file"]
     what = "magnet" if "magnet" in pending else pending.get("name", ".torrent file")
 
-    if result == "Ok.":
-        info_hash = None
-        try:
-            info_hash = (
-                magnet_info_hash(pending["magnet"])
-                if "magnet" in pending
-                else torrent_info_hash(pending["file"])
-            )
-        except (ValueError, OSError) as e:
-            log.warning("could not compute info-hash: %s", e)
+    try:
+        info_hash = await asyncio.to_thread(add_torrent, **kwargs)
+    except TorrentRejected as e:
+        await reply(f"⚠️ {e}")
+    else:
+        if not info_hash:
+            try:
+                info_hash = (
+                    magnet_info_hash(pending["magnet"])
+                    if "magnet" in pending
+                    else torrent_info_hash(pending["file"])
+                )
+            except (ValueError, OSError) as e:
+                log.warning("could not compute info-hash: %s", e)
         if pending.get("hebits_id") and "file" in pending and info_hash:
             try:
                 record_history(pending["hebits_id"], info_hash, pending.get("name", ""))
@@ -596,8 +599,6 @@ async def do_add(
                     ]
                 )
         await reply(f"✅ Added {what}{suffix}.{watch_note}", reply_markup=kb)
-    else:
-        await reply(f"⚠️ qBittorrent rejected it ({result}). Duplicate torrent?")
 
 
 # ------------------------------------------------------------------ callbacks

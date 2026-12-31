@@ -1,6 +1,7 @@
 """qBittorrent client access and live status decoration of search results."""
 
 import logging
+import threading
 
 import qbittorrentapi
 
@@ -10,10 +11,50 @@ from .utils import normalize_name
 
 log = logging.getLogger("qbit-bot")
 
+_local = threading.local()
+
+
 def qb() -> qbittorrentapi.Client:
-    client = qbittorrentapi.Client(**QBIT)
-    client.auth_log_in()
+    """The calling thread's logged-in client.
+
+    Kept between calls because every login opens a new session in qBittorrent,
+    and 5.3+ keeps only 15 of them, dropping the least recently used (such as
+    the user's own Web UI tab). One client per thread because a client replaces
+    its HTTP session when it logs in again, which it does by itself once
+    qBittorrent has dropped the session.
+    """
+    client = getattr(_local, "client", None)
+    if client is None:
+        client = qbittorrentapi.Client(**QBIT)
+        client.auth_log_in()
+        _local.client = client
     return client
+
+
+class TorrentRejected(Exception):
+    """qBittorrent refused to add the torrent; the message is user-facing."""
+
+
+def add_torrent(**kwargs) -> str | None:
+    """Add one torrent (arguments as for torrents_add) or raise TorrentRejected.
+
+    Returns the hash qBittorrent lists it under, or None where it doesn't say
+    (before 5.2, or while it is still fetching a URL).
+    """
+    try:
+        result = qb().torrents_add(**kwargs)
+    except qbittorrentapi.exceptions.Conflict409Error as e:
+        raise TorrentRejected("qBittorrent rejected it. Duplicate torrent?") from e
+    except qbittorrentapi.exceptions.UnsupportedMediaType415Error as e:
+        raise TorrentRejected("qBittorrent rejected it: not a valid torrent file.") from e
+    if isinstance(result, str):  # before 5.2: "Ok." or "Fails."
+        if result != "Ok.":
+            raise TorrentRejected(f"qBittorrent rejected it ({result}). Duplicate torrent?")
+        return None
+    if not (result.get("success_count") or result.get("pending_count")):
+        raise TorrentRejected("qBittorrent rejected it. Duplicate torrent?")
+    ids = result.get("added_torrent_ids")
+    return ids[0] if ids else None
 
 
 def get_tags(context, client=None) -> list[str]:

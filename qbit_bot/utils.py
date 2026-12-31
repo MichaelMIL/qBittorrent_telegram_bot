@@ -8,6 +8,7 @@ STATE_EMOJI = {
     "downloading": "⬇️",
     "forcedDL": "⬇️",
     "metaDL": "🔍",
+    "forcedMetaDL": "🔍",
     "allocating": "⏳",
     "uploading": "🌱",
     "forcedUP": "🌱",

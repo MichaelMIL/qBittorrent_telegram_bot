@@ -32,7 +32,13 @@ from qbit_bot.hebits import (
 )
 from qbit_bot.jobs import collect_new_episodes
 from qbit_bot.plex import PlexError, plex_refresh, plex_sections
-from qbit_bot.qbit import decorate_local_status, fetch_qbit_torrents, qb
+from qbit_bot.qbit import (
+    TorrentRejected,
+    add_torrent,
+    decorate_local_status,
+    fetch_qbit_torrents,
+    qb,
+)
 from qbit_bot.storage import (
     add_watch,
     request_agent_refresh,
@@ -464,19 +470,20 @@ def _perform_add(
     if category:
         _create_category(category)
         kwargs["category"] = category
-    client = qb()
     if magnet:
-        result = client.torrents_add(urls=magnet, **kwargs)
+        kwargs["urls"] = magnet
     else:
-        result = client.torrents_add(torrent_files=torrent_file, **kwargs)
-    if result != "Ok.":
-        raise HTTPException(409, f"qBittorrent rejected it ({result}). Duplicate torrent?")
-
-    info_hash = None
+        kwargs["torrent_files"] = torrent_file
     try:
-        info_hash = magnet_info_hash(magnet) if magnet else torrent_info_hash(torrent_file)
-    except (ValueError, OSError) as e:
-        log.warning("could not compute info-hash: %s", e)
+        info_hash = add_torrent(**kwargs)
+    except TorrentRejected as e:
+        raise HTTPException(409, str(e)) from e
+
+    if not info_hash:
+        try:
+            info_hash = magnet_info_hash(magnet) if magnet else torrent_info_hash(torrent_file)
+        except (ValueError, OSError) as e:
+            log.warning("could not compute info-hash: %s", e)
     if hebits_id and torrent_file and info_hash:
         try:
             record_history(hebits_id, info_hash, name)
@@ -1023,6 +1030,10 @@ def install_error_handlers(app) -> None:
     @app.exception_handler(qbittorrentapi.exceptions.LoginFailed)
     async def _qbit_login(_, exc):
         return _err(503, "qBittorrent login failed — check QBIT_USERNAME / QBIT_PASSWORD.")
+
+    @app.exception_handler(qbittorrentapi.exceptions.HTTPError)
+    async def _qbit_http(_, exc):  # it answered, but with an error status
+        return _err(502, f"qBittorrent error: {str(exc) or exc.__class__.__name__}")
 
     @app.exception_handler(qbittorrentapi.exceptions.APIError)
     async def _qbit_api(_, exc):
