@@ -2,9 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
+import 'package:qbit_web/widgets/password_form.dart';
 
-/// Server URL + password. Normally the app is served by the backend itself,
-/// so the URL is pre-filled; only `flutter run` dev builds need to change it.
+/// Server URL + password. Normally the app is served by the backend itself, so
+/// a server that asked for a password needs nothing else and its address is
+/// tucked away; `flutter run` builds and unreachable servers show it.
 class ConnectScreen extends StatefulWidget {
   const ConnectScreen({super.key});
 
@@ -13,128 +16,126 @@ class ConnectScreen extends StatefulWidget {
 }
 
 class _ConnectScreenState extends State<ConnectScreen> {
-  late final TextEditingController _url = TextEditingController(
-    text: AppScope.read(context).api.baseUrl,
-  );
+  final _url = TextEditingController();
   final _password = TextEditingController();
+  bool _editServer = false;
   bool _busy = false;
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    final state = AppScope.read(context);
+    _url.text = state.api.baseUrl;
+    _editServer = !state.authRequired;
+  }
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
   Future<void> _submit() async {
+    if (_busy) return;
     final state = AppScope.read(context);
     setState(() {
       _busy = true;
       _error = null;
     });
+    String? error;
     try {
       final ok = await state.connect(baseUrl: _url.text);
-      if (!ok && state.connectError != null && !state.authRequired) {
-        setState(() => _error = state.connectError);
-        return;
-      }
       if (!ok && state.authRequired) {
         if (_password.text.isEmpty) {
-          setState(
-            () => _error = 'This server needs the password (WEB_PASSWORD).',
-          );
-          return;
+          error = 'This server needs a password.';
+        } else {
+          await state.login(_password.text);
         }
-        await state.login(_password.text);
+      } else if (!ok) {
+        error = state.connectError;
       }
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      error = e.message;
     }
+    if (!mounted) return; // connected: the shell has taken over
+    setState(() {
+      _busy = false;
+      _error = error;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final needsPassword = state.authRequired;
     return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Image(
-                      image: AssetImage('assets/logo.png'),
-                      width: 96,
-                      height: 96,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Torrent butler',
-                      style: Theme.of(context).textTheme.headlineSmall,
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'qBittorrent · HeBits · Plex',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 24),
-                    TextField(
-                      controller: _url,
-                      keyboardType: TextInputType.url,
-                      decoration: const InputDecoration(
-                        labelText: 'Server',
-                        hintText: 'http://192.168.1.50:8765',
-                        prefixIcon: Icon(Icons.dns_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _password,
-                      obscureText: true,
-                      autofocus: state.authRequired,
-                      onSubmitted: (_) => _submit(),
-                      decoration: InputDecoration(
-                        labelText: 'Password',
-                        helperText: state.authRequired
-                            ? 'Admin or user password (ADMIN_PASSWORD / '
-                                  "USER_PASSWORD in the server's .env)"
-                            : 'Leave empty if the server has no ADMIN_PASSWORD',
-                        prefixIcon: const Icon(Icons.lock_outline),
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                    if (_error != null || state.connectError != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        _error ?? state.connectError!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 20),
-                    FilledButton.icon(
-                      onPressed: _busy ? null : _submit,
-                      icon: _busy
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.login),
-                      label: const Text('Connect'),
-                    ),
-                  ],
-                ),
+      body: FormCard(
+        children: [
+          const Image(
+            image: AssetImage('assets/logo.png'),
+            width: 80,
+            height: 80,
+            excludeFromSemantics: true,
+          ),
+          const SizedBox(height: Space.md),
+          Text(
+            'Torrent butler',
+            style: theme.textTheme.headlineSmall,
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: Space.xs),
+          Text(
+            'qBittorrent, HeBits and Plex in one place',
+            style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: Space.xl),
+          if (_editServer) ...[
+            TextField(
+              controller: _url,
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.next,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: 'Server address',
+                hintText: 'http://192.168.1.50:8765',
+                prefixIcon: Icon(Icons.dns_outlined),
               ),
             ),
+            const SizedBox(height: Space.md),
+          ],
+          PasswordField(
+            controller: _password,
+            label: 'Password',
+            autofocus: needsPassword,
+            helper: needsPassword
+                ? null
+                : 'Leave empty if the server has no password',
+            onSubmitted: _submit,
           ),
-        ),
+          if (_error ?? state.connectError case final String message) ...[
+            const SizedBox(height: Space.md),
+            FormError(message),
+          ],
+          const SizedBox(height: Space.lg),
+          BusyButton(
+            icon: Icons.login,
+            label: 'Connect',
+            busy: _busy,
+            onPressed: _submit,
+          ),
+          if (!_editServer) ...[
+            const SizedBox(height: Space.sm),
+            TextButton(
+              onPressed: () => setState(() => _editServer = true),
+              child: const Text('Use another server'),
+            ),
+          ],
+        ],
       ),
     );
   }

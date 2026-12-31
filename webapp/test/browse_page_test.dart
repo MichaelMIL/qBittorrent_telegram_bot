@@ -1,6 +1,7 @@
 // Unit tests for BrowsePage, the browse feed's model: the one part of the
 // feature that needs no widgets and no server.
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Icons;
 import 'package:qbit_web/models.dart';
 
 Map<String, dynamic> group() => {
@@ -51,7 +52,8 @@ void main() {
     expect(g.favorite, isTrue);
     expect(g.anyFree, isTrue);
     expect(g.anySnatched, isFalse);
-    expect(g.bestLocal?.mark, '✅');
+    expect(g.bestLocal?.icon, Icons.check_circle);
+    expect(g.bestLocal?.percent, isEmpty);
     expect(g.isSeries, isTrue);
     expect(g.torrents.single.title, 'Fauda.S05E11.1080p.WEB.H264-NTb');
   });

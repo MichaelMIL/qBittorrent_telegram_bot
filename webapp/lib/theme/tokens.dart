@@ -39,10 +39,11 @@ abstract final class Motion {
 
 /// Window width classes: compact < [compact] <= medium < [medium] <= expanded.
 abstract final class Breakpoints {
-  /// Below this: phones, bottom navigation bar.
+  /// Below this: phones, bottom navigation bar. From here on the shell shows a
+  /// navigation rail (labels beside the icons from [expanded]).
   static const double compact = 600;
 
-  /// From this width on the shell shows the navigation rail.
+  /// Room for wide content such as two columns of cards.
   static const double medium = 840;
 
   /// Room for two panes / extra columns.

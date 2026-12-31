@@ -42,7 +42,9 @@ String fmtDateTime(DateTime t) {
   final sameDay =
       t.year == now.year && t.month == now.month && t.day == now.day;
   final time = '${two(t.hour)}:${two(t.minute)}';
-  return sameDay ? time : '${two(t.day)}/${two(t.month)} $time';
+  if (sameDay) return time;
+  final year = t.year == now.year ? '' : '/${t.year}';
+  return '${two(t.day)}/${two(t.month)}$year $time';
 }
 
 /// Human label of a qBittorrent state; see torrent_state.dart for its icon and

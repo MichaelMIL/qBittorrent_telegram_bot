@@ -1,15 +1,26 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:qbit_web/format.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/add_flow.dart';
 import 'package:qbit_web/widgets/common.dart';
+import 'package:qbit_web/widgets/page_title.dart';
+import 'package:qbit_web/widgets/release_row.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Detail card for one HeBits group: poster, titles, IMDB, favorite toggle,
-/// season navigation and one row per release that starts the add flow.
+/// Width of the poster column on wide windows, and on a landscape phone.
+const _sideWidth = 260.0;
+const _shortSideWidth = 180.0;
+
+/// Window height from which the whole poster column fits, and may stay put
+/// while the releases scroll.
+const _stickyHeight = 760.0;
+
+/// Detail page for one HeBits group: poster, titles, IMDB, favorite toggle,
+/// season navigation and one row per release that starts the add flow. Two
+/// columns where there is room.
 class GroupScreen extends StatefulWidget {
   const GroupScreen({required this.group, super.key});
   final Group group;
@@ -22,23 +33,12 @@ class _GroupScreenState extends State<GroupScreen> {
   late Group _group = widget.group;
   int? _season;
   bool _refreshing = false;
+  bool _starring = false;
 
   List<int> get _seasons {
     final s = {for (final t in _group.torrents) t.season}.toList()
       ..sort((a, b) => b.compareTo(a));
     return s; // newest first, "Other" (-1) last
-  }
-
-  List<Release> get _visible {
-    final seasons = _seasons;
-    if (seasons.length <= 1) return _group.torrents;
-    final season = _season != null && seasons.contains(_season)
-        ? _season!
-        : seasons.first;
-    return [
-      for (final t in _group.torrents)
-        if (t.season == season) t,
-    ];
   }
 
   Future<void> _refresh() async {
@@ -52,37 +52,48 @@ class _GroupScreenState extends State<GroupScreen> {
     if (!mounted) return;
     setState(() {
       _refreshing = false;
-      if (data != null) _group = Group.fromJson(data);
+      if (data != null) _setGroup(Group.fromJson(data));
     });
   }
 
+  /// Newer data, also handed to the poster grid this page was opened from.
+  void _setGroup(Group group) {
+    _group = group;
+    widget.group
+      ..favorite = group.favorite
+      ..auto = group.auto
+      ..seriesDefault = group.seriesDefault;
+  }
+
   Future<void> _toggleFavorite() async {
-    final api = AppScope.read(context).api;
-    if (_group.favorite) {
-      final ok = await guard(
-        context,
-        () => api.delete('/api/favorites/${_group.gid}'),
-      );
-      if (ok == null || !mounted) return;
-      setState(() {
-        _group.favorite = false;
-        _group.auto = false;
-      });
-      showSnack(context, 'Removed from favorites');
-    } else {
-      final ok = await guard(
-        context,
-        () => api.post('/api/favorites', {
-          'gid': _group.gid,
-          'name': _group.titleWithYear,
-          'query': _group.query,
-        }),
-      );
-      if (ok == null || !mounted) return;
-      setState(() => _group.favorite = true);
-      showSnack(context, '⭐ Added to favorites');
+    final state = AppScope.read(context);
+    final star = !_group.favorite;
+    setState(() => _starring = true);
+    final ok = await guard(
+      context,
+      () => star
+          ? state.api.post('/api/favorites', {
+              'gid': _group.gid,
+              'name': _group.titleWithYear,
+              'query': _group.query,
+            })
+          : state.api.delete('/api/favorites/${_group.gid}'),
+    );
+    if (ok != null) {
+      _group.favorite = star;
+      if (!star) _group.auto = false;
+      _setGroup(_group);
+      state.bumpFavorites();
+      unawaited(state.refreshStatus());
     }
-    unawaited(AppScope.read(context).refreshStatus());
+    if (!mounted) return;
+    setState(() => _starring = false);
+    if (ok != null) {
+      showSnack(
+        context,
+        star ? 'Added to favorites' : 'Removed from favorites',
+      );
+    }
   }
 
   Future<void> _add(Release t) async {
@@ -108,209 +119,277 @@ class _GroupScreenState extends State<GroupScreen> {
   Widget build(BuildContext context) {
     final g = _group;
     final seasons = _seasons;
-    final current = _season != null && seasons.contains(_season)
-        ? _season!
-        : seasons.first;
-    final items = _visible;
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final season = seasons.contains(_season) ? _season : seasons.firstOrNull;
+    final items = [
+      for (final t in g.torrents)
+        if (t.season == season) t,
+    ];
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= Breakpoints.medium;
 
-    final header = Padding(
-      padding: const EdgeInsets.all(16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: wide ? 180 : 110,
-            height: wide ? 270 : 165,
-            child: Poster(url: g.cover),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  g.titleWithYear,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                if (g.nameHe.isNotEmpty && g.nameHe != g.title)
-                  Text(
-                    g.nameHe,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                const SizedBox(height: 6),
-                Text(
-                  [
-                    if (g.cat.isNotEmpty) g.cat,
-                    '${g.torrents.length} release${g.torrents.length == 1 ? '' : 's'}',
-                  ].join(' · '),
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                if (g.seriesDefault != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    '📌 Default: ${g.seriesDefault!.label}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    if (g.imdb.isNotEmpty)
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.open_in_new, size: 16),
-                        label: const Text('IMDB'),
-                        onPressed: () => launchUrl(
-                          Uri.parse(g.imdb),
-                          mode: LaunchMode.externalApplication,
-                        ),
-                      ),
-                    if (AppScope.of(context).can('favorites'))
-                      FilledButton.tonalIcon(
-                        icon: Icon(
-                          g.favorite ? Icons.star : Icons.star_border,
-                        ),
-                        label: Text(
-                          g.favorite ? 'Favorite' : 'Add to favorites',
-                        ),
-                        onPressed: _toggleFavorite,
-                      ),
-                  ],
-                ),
-              ],
+    final about = _About(
+      group: g,
+      wide: wide,
+      starring: _starring,
+      onToggleFavorite: _toggleFavorite,
+    );
+    final releases = SliverMainAxisGroup(
+      slivers: [
+        if (seasons.length > 1)
+          SliverToBoxAdapter(
+            child: _SeasonPicker(
+              seasons: seasons,
+              current: season,
+              wrap: wide,
+              onSelected: (s) => setState(() => _season = s),
             ),
           ),
+        if (items.isEmpty)
+          const SliverToBoxAdapter(
+            child: EmptyState(
+              icon: Icons.inbox_outlined,
+              title: 'No releases',
+              message: 'HeBits has nothing to download here right now.',
+            ),
+          )
+        else ...[
+          SliverToBoxAdapter(
+            child: SectionTitle(
+              '${items.length} release${items.length == 1 ? '' : 's'}'
+              ' — tap one to add',
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.lg),
+            sliver: _ReleaseList(items: items, onAdd: _add),
+          ),
         ],
-      ),
+      ],
     );
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(g.title),
-        actions: [
-          IconButton(
-            tooltip: 'Reload from HeBits',
-            icon: _refreshing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
-            onPressed: _refreshing ? null : _refresh,
-          ),
-        ],
-      ),
-      body: Constrained(
-        child: ListView(
-          padding: const EdgeInsets.only(bottom: 32),
-          children: [
-            header,
-            if (seasons.length > 1)
-              SizedBox(
-                height: 48,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  children: [
-                    for (final s in seasons)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(
-                            s >= 0
-                                ? 'S${s.toString().padLeft(2, '0')}'
-                                : 'Other',
-                          ),
-                          selected: s == current,
-                          onSelected: (_) => setState(() => _season = s),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            SectionTitle(
-              '${items.length} release${items.length == 1 ? '' : 's'} — tap one to add',
+    return PageTitle(
+      title: g.title,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(g.title),
+          actions: [
+            IconButton(
+              tooltip: 'Reload from HeBits',
+              icon: const Icon(Icons.refresh),
+              onPressed: _refreshing ? null : _refresh,
             ),
-            for (final t in items) ReleaseRow(release: t, onTap: () => _add(t)),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-              child: Text(
-                '🆓 freeleech · ✔️ snatched · ✅ downloaded · ⏬ downloading · 📥 added before',
-                style: TextStyle(fontSize: 12),
-              ),
-            ),
+            const SizedBox(width: Space.xs),
           ],
+        ),
+        body: DataPane(
+          loaded: true,
+          busy: _refreshing,
+          onRefresh: _refresh,
+          skeleton: const SkeletonList(),
+          builder: (context) => CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverContentWidth(
+                maxWidth: 1160,
+                padding: const EdgeInsets.only(bottom: Space.xxl),
+                sliver: wide
+                    ? SliverCrossAxisGroup(
+                        slivers: [
+                          SliverConstrainedCrossAxis(
+                            maxExtent:
+                                (size.height < 560
+                                    ? _shortSideWidth
+                                    : _sideWidth) +
+                                Space.lg * 2,
+                            sliver: size.height >= _stickyHeight
+                                ? PinnedHeaderSliver(child: about)
+                                : SliverToBoxAdapter(child: about),
+                          ),
+                          SliverPadding(
+                            padding: const EdgeInsets.only(top: Space.sm),
+                            sliver: releases,
+                          ),
+                        ],
+                      )
+                    : SliverMainAxisGroup(
+                        slivers: [
+                          SliverToBoxAdapter(child: about),
+                          releases,
+                        ],
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// One release: status icon, name, tech line, seeders/leechers/snatches.
-class ReleaseRow extends StatelessWidget {
-  const ReleaseRow({
-    required this.release,
-    required this.onTap,
-    super.key,
-    this.dense = false,
+/// Poster, names and what you can do with the title itself.
+class _About extends StatelessWidget {
+  const _About({
+    required this.group,
+    required this.wide,
+    required this.starring,
+    required this.onToggleFavorite,
   });
-  final Release release;
-  final VoidCallback onTap;
-  final bool dense;
+  final Group group;
+  final bool wide;
+  final bool starring;
+  final VoidCallback onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
-    final t = release;
+    final g = group;
     final theme = Theme.of(context);
-    final local = t.local;
-    final tech = [
-      if (t.episode.isNotEmpty) t.episode,
-      if (t.resolution.isNotEmpty)
-        t.resolution
-      else if (t.container.isNotEmpty)
-        t.container
-      else
-        '?',
-      if (t.codec.isNotEmpty) t.codec,
-      fmtSize(t.size),
-    ].join(' · ');
-    final stats = [
-      '🌱 ${t.seeders}',
-      '🩸 ${t.leechers}',
-      '⏬ ${t.snatches}',
-      if (t.subs.isNotEmpty) '💬 ${t.subs}',
-    ].join(' · ');
-    return ListTile(
-      dense: dense,
-      leading: Tooltip(
-        message: local?.label ?? 'Add to qBittorrent',
-        child: Text(local?.mark ?? '⬇️', style: const TextStyle(fontSize: 20)),
-      ),
-      title: Text(tech, style: theme.textTheme.titleSmall),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            t.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+    final muted = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final category = IconLabel.category(g.cat);
+    final def = g.seriesDefault;
+
+    final facts = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TitleText(g.titleWithYear, style: theme.textTheme.headlineSmall),
+        if (g.nameHe.isNotEmpty && g.nameHe != g.title)
+          TitleText(
+            g.nameHe,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-          Text(stats, style: theme.textTheme.bodySmall),
+        const SizedBox(height: Space.sm),
+        Wrap(
+          spacing: Space.md,
+          runSpacing: Space.xs,
+          children: [
+            if (g.cat.isNotEmpty)
+              IconText(
+                category.icon,
+                category.text,
+                style: muted,
+                color: muted?.color,
+              ),
+            Text(
+              '${g.torrents.length} '
+              'release${g.torrents.length == 1 ? '' : 's'}',
+              style: muted,
+            ),
+          ],
+        ),
+        if (def != null) ...[
+          const SizedBox(height: Space.md),
+          Text('Series default', style: theme.textTheme.labelMedium),
+          const SizedBox(height: Space.xs),
+          DefaultSummary(def, style: muted),
         ],
+        const SizedBox(height: Space.lg),
+        Wrap(
+          spacing: Space.sm,
+          runSpacing: Space.sm,
+          children: [
+            if (AppScope.of(context).can('favorites'))
+              FilledButton.tonalIcon(
+                icon: Icon(g.favorite ? Icons.star : Icons.star_border),
+                label: Text(g.favorite ? 'Favorite' : 'Add to favorites'),
+                onPressed: starring ? null : onToggleFavorite,
+              ),
+            if (g.imdb.isNotEmpty)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('IMDB'),
+                onPressed: () => launchUrl(
+                  Uri.parse(g.imdb),
+                  mode: LaunchMode.externalApplication,
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+    final poster = AspectRatio(
+      aspectRatio: 2 / 3,
+      child: Poster(url: g.cover),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.all(Space.lg),
+      child: wide
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: Space.lg,
+              children: [poster, facts],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Space.lg,
+              children: [
+                SizedBox(width: 120, child: poster),
+                Expanded(child: facts),
+              ],
+            ),
+    );
+  }
+}
+
+/// One chip per season: wrapped where a mouse is likely, else one row to swipe.
+class _SeasonPicker extends StatelessWidget {
+  const _SeasonPicker({
+    required this.seasons,
+    required this.current,
+    required this.wrap,
+    required this.onSelected,
+  });
+  final List<int> seasons;
+  final int? current;
+  final bool wrap;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final chips = [
+      for (final s in seasons)
+        ChoiceChip(
+          label: Text(s >= 0 ? 'S${'$s'.padLeft(2, '0')}' : 'Other'),
+          selected: s == current,
+          showCheckmark: false,
+          onSelected: (_) => onSelected(s),
+        ),
+    ];
+    const padding = EdgeInsets.fromLTRB(Space.lg, Space.sm, Space.lg, 0);
+    return wrap
+        ? Padding(
+            padding: padding,
+            child: Wrap(spacing: Space.sm, children: chips),
+          )
+        : SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            primary: false,
+            padding: padding,
+            child: Row(spacing: Space.sm, children: chips),
+          );
+  }
+}
+
+/// The releases as one card, built lazily.
+class _ReleaseList extends StatelessWidget {
+  const _ReleaseList({required this.items, required this.onAdd});
+  final List<Release> items;
+  final ValueChanged<Release> onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    final card = Theme.of(context).cardTheme;
+    return DecoratedSliver(
+      decoration: ShapeDecoration(color: card.color, shape: card.shape!),
+      sliver: SliverList.separated(
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const Divider(),
+        itemBuilder: (_, i) =>
+            ReleaseRow(release: items[i], onTap: () => onAdd(items[i])),
       ),
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (t.free) const Text('🆓'),
-          if (t.snatched) const Text('✔️'),
-        ],
-      ),
-      isThreeLine: true,
-      onTap: onTap,
     );
   }
 }

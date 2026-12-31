@@ -1,4 +1,4 @@
-// Widget tests for the "🆕 New on HeBits" browse feed: home-screen load,
+// Widget tests for the "New on HeBits" browse feed: home-screen load,
 // infinite scroll (including the stale-response guard), refresh, genre
 // filter, per-category and per-tab state, error/empty states and the
 // tile → detail round trip.
@@ -6,17 +6,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/screens/browse_screen.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/widgets/common.dart';
+import 'package:qbit_web/widgets/group_grid.dart';
 
 import 'fake_server.dart';
 import 'harness.dart';
 
 /// Scope a finder to the browse screen: every other screen stays mounted in
-/// the shell's IndexedStack, and several of them also own a 'Reload' button,
-/// a '⭐' or an EmptyView.
+/// the shell's IndexedStack, and several of them also own a 'Reload' button
+/// or an EmptyState.
 Finder inBrowse(Finder finder) =>
     find.descendant(of: find.byType(BrowseScreen), matching: finder);
 
 Finder get reload => inBrowse(find.byTooltip('Reload'));
+
+/// A poster mark, or a tile's seeders, by its icon.
+Finder mark(IconData icon) => inBrowse(
+  find.descendant(of: find.byType(GroupTile), matching: find.byIcon(icon)),
+);
 Finder get grid => inBrowse(find.byType(CustomScrollView));
 
 /// Boot and log in: Browse is the home screen on every width, so it is on
@@ -53,8 +60,7 @@ void main() {
   ) async {
     final state = await boot(tester, server);
     await login(tester, state, server);
-    expectVisible(inBrowse(find.text('🆕 New on HeBits')));
-    expect(find.text('Search'), findsNothing); // no slot in the phone bar
+    expectVisible(inBrowse(find.text('New on HeBits')));
     await settle(tester); // first fetch fires once the shell is on screen
     expect(server.browseCalls, ['series/1']);
     expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
@@ -64,7 +70,7 @@ void main() {
 
     await tester.tap(find.text('Library'));
     await settle(tester);
-    expectNotVisible(find.text('🆕 New on HeBits'));
+    expectNotVisible(find.text('New on HeBits'));
     expect(server.browseCalls, ['series/1']); // no refetch on leaving
 
     await finish(tester, state);
@@ -77,35 +83,32 @@ void main() {
     expect(server.browseCalls, ['series/1']);
     expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
 
-    await tester.tap(find.text('Search'));
-    await tester.pump();
+    await openPage(tester, 'Search');
     expectVisible(find.text('Search HeBits…'));
-    await tester.tap(find.text('Browse'));
-    await tester.pump();
+    await openPage(tester, 'Browse');
     expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
     expect(server.browseCalls, ['series/1']);
 
     await finish(tester, state);
   });
 
-  testWidgets('browse and search reach each other on a phone', (tester) async {
+  testWidgets('search is one tap away from browse on a phone', (tester) async {
     final state = await openBrowse(tester, server, size: const Size(390, 844));
-    expectVisible(inBrowse(find.text('🆕 New on HeBits')));
+    expectVisible(inBrowse(find.text('New on HeBits')));
 
     await tester.tap(find.byTooltip('Search HeBits'));
     await tester.pump();
     expectVisible(find.text('Search HeBits…'));
-    expectNotVisible(find.text('🆕 New on HeBits'));
+    expectNotVisible(find.text('New on HeBits'));
 
-    await tester.tap(find.byTooltip('New on HeBits'));
-    await tester.pump();
-    expectVisible(inBrowse(find.text('🆕 New on HeBits')));
+    await openPage(tester, 'Browse');
+    expectVisible(inBrowse(find.text('New on HeBits')));
     expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
 
     await finish(tester, state);
   });
 
-  testWidgets('genre filter: pick Comedy, feed restarts, title shows it, '
+  testWidgets('genre filter: pick Comedy, feed restarts, chip shows it, '
       'clear', (tester) async {
     final state = await openBrowse(tester, server);
     expect(server.browseGenres, ['']);
@@ -118,15 +121,13 @@ void main() {
     await settle(tester, 20);
     expect(server.browseGenres.last, 'קומדיה');
     expect(server.browseCalls.last, 'series/1'); // from the top again
-    expectVisible(inBrowse(find.text('🆕 Comedy')));
+    expectVisible(inBrowse(find.text('Comedy')));
 
-    await tester.tap(find.byTooltip('Filter by genre'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('All genres'));
+    // the chip's own button clears it again
+    await tester.tap(find.byTooltip('Show all genres'));
     await settle(tester, 20);
     expect(server.browseGenres.last, '');
-    expectVisible(inBrowse(find.text('🆕 New on HeBits')));
+    expectVisible(inBrowse(find.text('Genre')));
 
     await finish(tester, state);
   });
@@ -136,19 +137,19 @@ void main() {
   ) async {
     final state = await openBrowse(tester, server);
 
-    expectVisible(inBrowse(find.text('⭐'))); // favorite, not auto-added
-    expect(inBrowse(find.text('⭐')), findsOneWidget);
-    expect(inBrowse(find.text('🆓')), findsOneWidget); // freeleech release
-    expect(inBrowse(find.text('✔️')), findsOneWidget); // snatched on HeBits
-    expect(inBrowse(find.text('✅')), findsOneWidget); // downloaded locally
-    expect(inBrowse(find.text('⏬42%')), findsOneWidget); // downloading now
-    expect(inBrowse(find.text('📺 TV')), findsOneWidget); // category pill
-    // the summary line of a multi-release group and of a single-release one
-    expect(
-      inBrowse(find.text('4 releases (1080p/720p) · 🌱 707')),
-      findsOneWidget,
-    );
-    expect(inBrowse(find.text('1080p · 1.9 GiB · 🌱 9')), findsOneWidget);
+    expect(mark(Icons.star), findsOneWidget); // favorite, not auto-added
+    expect(inBrowse(find.text('Free')), findsOneWidget); // freeleech release
+    expect(mark(Icons.cloud_done_outlined), findsOneWidget); // snatched
+    expect(mark(Icons.check_circle), findsOneWidget); // downloaded locally
+    expect(mark(Icons.downloading), findsOneWidget); // downloading now
+    expect(inBrowse(find.text('42%')), findsOneWidget);
+    // the summary line of a multi-release group and of a single-release one,
+    // each with its seeders
+    expect(inBrowse(find.text('1080p · 4 releases')), findsOneWidget);
+    expect(inBrowse(find.text('707')), findsOneWidget);
+    expect(inBrowse(find.text('1080p · 1.90 GiB')), findsOneWidget);
+    expect(inBrowse(find.text('9')), findsOneWidget);
+    expect(mark(Icons.eco_outlined), findsNWidgets(2));
 
     await finish(tester, state);
   });
@@ -162,7 +163,10 @@ void main() {
     expect(server.browseCalls, ['series/1', 'series/2', 'series/3']);
     expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
     expectVisible(inBrowse(find.text('Series Top 3 (2015)')));
-    expectVisible(inBrowse(find.text("That's everything — 6 titles.")));
+    expect(
+      find.text("That's everything — 6 titles.", skipOffstage: false),
+      findsOneWidget,
+    );
     expectVisible(inBrowse(find.text('6 titles · all')));
 
     await finish(tester, state);
@@ -230,9 +234,10 @@ void main() {
 
     await tester.tap(reload);
     await tester.pump();
-    // the grid keeps rendering; only the app bar shows the spinner
+    // the grid keeps rendering under a thin progress line
     expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
-    expect(inBrowse(find.byType(CircularProgressIndicator)), findsOneWidget);
+    expect(inBrowse(find.byType(LinearProgressIndicator)), findsOneWidget);
+    expect(inBrowse(find.byType(CircularProgressIndicator)), findsNothing);
     await settle(tester, 20);
 
     expect(server.browseCalls, [
@@ -402,7 +407,7 @@ void main() {
   testWidgets('a tile opens the group screen and the grid picks up the '
       'favorite', (tester) async {
     final state = await openBrowse(tester, server);
-    expect(inBrowse(find.text('⭐')), findsOneWidget); // only the "Top" group
+    expect(mark(Icons.star), findsOneWidget); // only the "Top" group
 
     await tester.tap(inBrowse(find.text('Series Pick 1 (2025)')));
     await settle(tester);
@@ -418,12 +423,41 @@ void main() {
     await settle(tester);
     expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
     expect(server.browseCalls, ['series/1']); // popping does not refetch
-    expect(inBrowse(find.text('⭐')), findsNWidgets(2)); // marker repainted
+    expect(mark(Icons.star), findsNWidgets(2)); // marker repainted
 
     await finish(tester, state);
   });
 
-  for (final size in const [Size(390, 844), Size(1200, 800)]) {
+  testWidgets('the first load shows a skeleton, not a spinner', (
+    tester,
+  ) async {
+    server.browseDelay['series/1'] = const Duration(milliseconds: 700);
+    final state = await boot(tester, server);
+    await login(tester, state, server);
+    expectVisible(inBrowse(find.byType(SkeletonGrid)));
+    expect(inBrowse(find.byType(CircularProgressIndicator)), findsNothing);
+    await settle(tester, 25);
+    expect(inBrowse(find.byType(SkeletonGrid)), findsNothing);
+    expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
+    await finish(tester, state);
+  });
+
+  testWidgets('a failed reload keeps the feed under a banner', (tester) async {
+    final state = await openBrowse(tester, server);
+    server.browseStatus = 502;
+    await tester.tap(reload);
+    await settle(tester);
+    expectVisible(inBrowse(find.byType(StaleBanner)));
+    expectVisible(inBrowse(find.text('Series Top 1 (2015)')));
+
+    server.browseStatus = 200;
+    await tester.tap(inBrowse(find.byTooltip('Retry')));
+    await settle(tester);
+    expect(inBrowse(find.byType(StaleBanner)), findsNothing);
+    await finish(tester, state);
+  });
+
+  for (final size in const [Size(390, 844), Size(1200, 800), Size(844, 390)]) {
     final label = '${size.width.toInt()}x${size.height.toInt()}';
     testWidgets('every state lays out at $label without overflow', (
       tester,

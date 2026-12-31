@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/theme/tokens.dart';
 
@@ -97,12 +98,110 @@ class SliverContentWidth extends StatelessWidget {
 
 /// Poster grid metrics shared by the real grid and its skeleton, so content
 /// does not shift when it replaces the placeholder.
-const posterGridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
-  maxCrossAxisExtent: 190,
-  mainAxisExtent: 320,
-  crossAxisSpacing: Space.md,
-  mainAxisSpacing: Space.md,
-);
+///
+/// Assumes normal text size; prefer [PosterGridDelegate.of] where there is a
+/// context.
+const posterGridDelegate = PosterGridDelegate();
+
+/// As many columns as fit at up to [maxTileWidth] each. Tiles are a 2:3 poster
+/// with [textHeight] below it, so artwork is never cropped and lines up across
+/// a row whatever the titles are.
+@immutable
+class PosterGridDelegate extends SliverGridDelegate {
+  const PosterGridDelegate({
+    this.textHeight = 88,
+    this.maxTileWidth = 190,
+    this.spacing = Space.md,
+  });
+
+  /// Leaves room for enlarged text, and keeps a whole tile in view on a
+  /// landscape phone.
+  factory PosterGridDelegate.of(BuildContext context) => PosterGridDelegate(
+    textHeight: 14 + MediaQuery.textScalerOf(context).scale(74),
+    maxTileWidth: MediaQuery.sizeOf(context).height < 480 ? 130 : 190,
+  );
+
+  /// Room below the poster for a two-line title and two more lines.
+  final double textHeight;
+  final double maxTileWidth;
+  final double spacing;
+
+  @override
+  SliverGridLayout getLayout(SliverConstraints constraints) {
+    final extent = constraints.crossAxisExtent;
+    final columns = math.max(1, (extent / (maxTileWidth + spacing)).ceil());
+    final width = math.max<double>(
+      0,
+      (extent - spacing * (columns - 1)) / columns,
+    );
+    final height = width * 1.5 + textHeight;
+    return SliverGridRegularTileLayout(
+      crossAxisCount: columns,
+      mainAxisStride: height + spacing,
+      crossAxisStride: width + spacing,
+      childMainAxisExtent: height,
+      childCrossAxisExtent: width,
+      reverseCrossAxis: axisDirectionIsReversed(constraints.crossAxisDirection),
+    );
+  }
+
+  @override
+  bool shouldRelayout(PosterGridDelegate old) =>
+      old.textHeight != textHeight ||
+      old.maxTileWidth != maxTileWidth ||
+      old.spacing != spacing;
+}
+
+/// Cards in as many equal-width columns as fit (at least [minWidth] each, at
+/// most [maxColumns]), every row as tall as its tallest card. For short lists
+/// of cards whose height depends on their text; do not use a `LayoutBuilder`
+/// inside a card.
+class SliverCardGrid extends StatelessWidget {
+  const SliverCardGrid({
+    required this.itemCount,
+    required this.itemBuilder,
+    super.key,
+    this.minWidth = 360,
+    this.maxColumns = 3,
+    this.spacing = Space.md,
+  });
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final double minWidth;
+  final int maxColumns;
+  final double spacing;
+
+  @override
+  Widget build(BuildContext context) => SliverLayoutBuilder(
+    builder: (context, constraints) {
+      final fit =
+          (constraints.crossAxisExtent + spacing) ~/ (minWidth + spacing);
+      final columns = fit.clamp(1, maxColumns);
+      return SliverList.separated(
+        itemCount: (itemCount / columns).ceil(),
+        separatorBuilder: (_, _) => SizedBox(height: spacing),
+        itemBuilder: (context, row) {
+          final first = row * columns;
+          if (columns == 1) return itemBuilder(context, first);
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: spacing,
+              children: [
+                for (var i = first; i < first + columns; i++)
+                  Expanded(
+                    child: i < itemCount
+                        ? itemBuilder(context, i)
+                        : const SizedBox.shrink(),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}
 
 /// Caps the width of content that does NOT scroll (a form, a single card).
 ///

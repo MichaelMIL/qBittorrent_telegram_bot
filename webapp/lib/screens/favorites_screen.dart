@@ -2,15 +2,20 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
+import 'package:qbit_web/main.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/screens/activity_screen.dart';
 import 'package:qbit_web/screens/group_screen.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/add_flow.dart';
 import 'package:qbit_web/widgets/common.dart';
+import 'package:qbit_web/widgets/polling.dart';
+import 'package:qbit_web/widgets/release_row.dart';
+import 'package:qbit_web/widgets/sheets.dart';
 
-/// Starred series: open, toggle ⚡ auto-add, set/edit the default, remove,
-/// and check all of them for new episodes right now.
+/// Starred series: open, toggle auto-add, set/edit the default, remove, and
+/// check all of them for new episodes right now.
 class FavoritesScreen extends StatefulWidget {
   const FavoritesScreen({super.key});
 
@@ -18,36 +23,62 @@ class FavoritesScreen extends StatefulWidget {
   State<FavoritesScreen> createState() => _FavoritesScreenState();
 }
 
-class _FavoritesScreenState extends State<FavoritesScreen> {
+class _FavoritesScreenState extends State<FavoritesScreen>
+    with VisiblePolling<FavoritesScreen> {
   List<Favorite>? _items;
-  String? _error;
+  ApiException? _error;
+  bool _busy = false;
   bool _checking = false;
   String? _opening;
+  int _seq = 0; // only the newest answer may touch the list
+  int? _revision;
+
+  /// Switches the user has flipped and the server has not confirmed, by gid.
+  final Map<String, bool> _pending = {};
+
+  // coming back to the tab reloads at once; while it stays open only the
+  // server's own episode check can change something
+  @override
+  Duration get pollInterval => const Duration(minutes: 1);
 
   @override
-  void initState() {
-    super.initState();
-    unawaited(_load());
+  Future<void> poll() => _load();
+
+  @override
+  void didChangeDependencies() {
+    // starred or unstarred elsewhere while this tab is showing
+    final revision = AppScope.of(context).favoritesRevision;
+    final changed = _revision != null && _revision != revision;
+    _revision = revision;
+    if (changed && _items != null) unawaited(_load());
+    super.didChangeDependencies();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool byUser = false}) async {
+    final token = ++_seq;
+    if (byUser) setState(() => _busy = true);
     try {
       final data = await AppScope.read(context).api.get('/api/favorites');
-      if (!mounted) return;
+      if (!mounted || token != _seq) return;
       setState(() {
         _items = [
           for (final f in jsonList(data['favorites'])) Favorite.fromJson(f),
         ];
         _error = null;
+        _busy = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || token != _seq) return;
       if (e.unauthorized) unawaited(AppScope.read(context).connect());
-      setState(() => _error = e.message);
+      setState(() {
+        _error = e;
+        _busy = false;
+      });
     }
   }
 
   Future<void> _open(Favorite f) async {
+    if (_opening != null) return;
     setState(() => _opening = f.gid);
     final data = await guard(
       context,
@@ -63,103 +94,90 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
         builder: (_) => GroupScreen(group: Group.fromJson(data)),
       ),
     );
-    unawaited(_load());
   }
 
-  Future<void> _toggleAuto(Favorite f) async {
-    final api = AppScope.read(context).api;
-    if (f.auto) {
-      final ok = await guard(
-        context,
-        () => api.patch('/api/favorites/${f.gid}', {'auto': false}),
-      );
-      if (ok != null && mounted) {
-        showSnack(context, "💤 Auto-add off — you'll just be notified.");
-      }
-    } else if (f.seriesDefault == null || f.seriesDefault!.category.isEmpty) {
-      // no default yet — walk through setting one right here
-      if (!await confirm(
-        context,
-        title: '⚡ ${f.name}',
-        body:
-            'This series needs a default (tag, category, resolution) before its '
-            'episodes can be auto-added. Set one now?',
-        yes: 'Set default',
-      )) {
-        return;
-      }
-      if (!mounted) return;
-      await runDefaultWizard(
-        context,
-        gid: f.gid,
-        name: f.name,
-        enableAuto: true,
-      );
-    } else {
-      final ok = await guard(
-        context,
-        () => api.patch('/api/favorites/${f.gid}', {'auto': true}),
-      );
-      if (ok != null && mounted) {
-        showSnack(context, '⚡ Auto-add on: ${f.seriesDefault!.label}');
-      }
+  Future<void> _toggleAuto(Favorite f, {required bool on}) async {
+    if (_pending.containsKey(f.gid)) return;
+    final def = f.seriesDefault;
+    if (on && (def == null || def.category.isEmpty)) {
+      return _setUpAuto(f);
     }
-    unawaited(_load());
+    final api = AppScope.read(context).api;
+    // flip at once; a refusal flips it back
+    setState(() => _pending[f.gid] = on);
+    final ok = await guard(
+      context,
+      () => api.patch('/api/favorites/${f.gid}', {'auto': on}),
+    );
+    if (!mounted) return;
+    setState(() {
+      _pending.remove(f.gid);
+      if (ok == null) return;
+      for (final item in _items ?? const <Favorite>[]) {
+        if (item.gid == f.gid) item.auto = on;
+      }
+    });
+    if (ok == null) return;
+    showSnack(
+      context,
+      on
+          ? 'Auto-add on: ${def!.label}'
+          : "Auto-add off — you'll just be notified.",
+    );
+    await _load();
+  }
+
+  /// Auto-add needs to know where episodes go: walk through that right here.
+  Future<void> _setUpAuto(Favorite f) async {
+    final go = await confirm(
+      context,
+      title: 'Auto-add ${f.name}',
+      body:
+          'This series needs a default (tag, category, resolution) before its '
+          'episodes can be auto-added. Set one now?',
+      yes: 'Set default',
+    );
+    if (!go || !mounted) return;
+    await runDefaultWizard(context, gid: f.gid, name: f.name, enableAuto: true);
+    if (mounted) await _load();
   }
 
   Future<void> _menu(Favorite f) async {
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(f.name, style: Theme.of(ctx).textTheme.titleMedium),
-              subtitle: Text(
-                '📌 Default: ${f.seriesDefault?.label ?? 'not set'}\n'
-                '⚡ Auto-add: ${f.auto ? 'on — new episodes are grabbed automatically' : 'off — new episodes just notify'}'
-                '${f.lastEpLabel != null ? '\n🆕 Newest known episode: ${f.lastEpLabel}' : ''}',
-              ),
-              isThreeLine: true,
-            ),
-            const Divider(),
-            ListTile(
-              leading: Icon(f.auto ? Icons.bolt_outlined : Icons.bolt),
-              title: Text(
-                f.auto ? '💤 Turn auto-add off' : '⚡ Turn auto-add on',
-              ),
-              onTap: () => Navigator.pop(ctx, 'auto'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.push_pin_outlined),
-              title: Text(
-                f.seriesDefault != null ? '✏️ Edit default' : '📌 Set default',
-              ),
-              onTap: () => Navigator.pop(ctx, 'default'),
-            ),
-            if (f.seriesDefault != null)
-              ListTile(
-                leading: const Icon(Icons.delete_sweep_outlined),
-                title: const Text('🗑 Forget default'),
-                onTap: () => Navigator.pop(ctx, 'forget'),
-              ),
-            ListTile(
-              leading: const Icon(Icons.heart_broken_outlined),
-              title: const Text('💔 Remove from favorites'),
-              onTap: () => Navigator.pop(ctx, 'remove'),
-            ),
-            const SizedBox(height: 12),
-          ],
+    final hasDefault = f.seriesDefault != null;
+    final action = await showPicker<String>(
+      context,
+      title: f.name,
+      subtitle: f.lastEpLabel == null
+          ? null
+          : 'Newest known episode: ${f.lastEpLabel}',
+      children: (ctx, _) => [
+        ListTile(
+          leading: const Icon(Icons.push_pin_outlined),
+          title: Text(hasDefault ? 'Edit default' : 'Set default'),
+          subtitle: Text(f.seriesDefault?.label ?? 'Not set'),
+          onTap: () => Navigator.pop(ctx, 'default'),
         ),
-      ),
+        if (hasDefault)
+          ListTile(
+            leading: const Icon(Icons.layers_clear_outlined),
+            title: const Text('Forget default'),
+            subtitle: f.auto ? const Text('Also turns auto-add off') : null,
+            onTap: () => Navigator.pop(ctx, 'forget'),
+          ),
+        ListTile(
+          leading: Icon(
+            Icons.delete_outline,
+            color: Theme.of(ctx).colorScheme.error,
+          ),
+          title: const Text('Remove from favorites'),
+          textColor: Theme.of(ctx).colorScheme.error,
+          onTap: () => Navigator.pop(ctx, 'remove'),
+        ),
+      ],
     );
     if (action == null || !mounted) return;
-    final api = AppScope.read(context).api;
+    final state = AppScope.read(context);
     switch (action) {
-      case 'auto':
-        await _toggleAuto(f);
       case 'default':
         await runDefaultWizard(
           context,
@@ -170,20 +188,25 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
       case 'forget':
         final ok = await guard(
           context,
-          () => api.delete('/api/defaults/${f.gid}'),
+          () => state.api.delete('/api/defaults/${f.gid}'),
         );
         if (ok != null && mounted) {
-          showSnack(context, '🗑 Default forgotten (auto-add off).');
+          showSnack(context, 'Default forgotten, auto-add is off.');
         }
       case 'remove':
         final ok = await guard(
           context,
-          () => api.delete('/api/favorites/${f.gid}'),
+          () => state.api.delete('/api/favorites/${f.gid}'),
         );
-        if (ok != null && mounted) showSnack(context, 'Removed ${f.name}');
+        if (ok != null) {
+          state.bumpFavorites(); // reloads this list too
+          if (mounted) showSnack(context, 'Removed ${f.name}');
+        }
+        unawaited(state.refreshStatus());
+        return;
     }
-    unawaited(_load());
-    if (mounted) unawaited(AppScope.read(context).refreshStatus());
+    if (mounted) unawaited(_load());
+    unawaited(state.refreshStatus());
   }
 
   Future<void> _check() async {
@@ -195,23 +218,24 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     if (!mounted) return;
     setState(() => _checking = false);
     if (data == null) return;
-    final notes = data['notifications'] as List;
+    final found = jsonList(data['notifications']).length;
     unawaited(AppScope.read(context).refreshStatus());
     unawaited(_load());
-    if (notes.isEmpty) {
-      showSnack(context, '✅ No new episodes for your favorites.');
+    if (found == 0) {
+      showSnack(context, 'No new episodes for your favorites.');
       return;
     }
     showSnack(
       context,
-      '🆕 ${notes.length} new-episode notification(s) — see Activity.',
+      found == 1
+          ? 'One series has new episodes.'
+          : '$found series have new episodes.',
     );
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => const ActivityScreen(standalone: true),
       ),
     );
-    unawaited(_load());
   }
 
   @override
@@ -219,102 +243,195 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     final items = _items;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('⭐ Favorites'),
+        title: const Text('Favorites'),
         actions: [
           IconButton(
             tooltip: 'Reload',
             icon: const Icon(Icons.refresh),
-            onPressed: _load,
+            onPressed: () => _load(byUser: true),
           ),
+          const SizedBox(width: Space.xs),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'fav-check',
-        onPressed: _checking ? null : _check,
-        icon: _checking
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.new_releases_outlined),
-        label: Text(_checking ? 'Checking…' : 'Check episodes'),
-      ),
-      body: items == null
-          ? (_error != null
-                ? EmptyView(
-                    icon: Icons.error_outline,
-                    text: _error!,
-                    onRetry: _load,
-                  )
-                : const Center(child: CircularProgressIndicator()))
-          : items.isEmpty
-          ? const EmptyView(
-              icon: Icons.star_border,
-              text: 'No favorites yet.\nOpen a series from a search and tap ⭐ Add to favorites.',
-            )
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: Constrained(
-                child: ListView(
-                  padding: const EdgeInsets.only(bottom: 88, top: 4),
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-                      child: Text(
-                        '⚡ auto-adds new episodes · 💤 just notifies — tap the switch to toggle, '
-                        'the ⋮ menu for the default.',
-                        style: TextStyle(fontSize: 12),
+      floatingActionButton: items == null || items.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              heroTag: 'fav-check',
+              onPressed: _checking ? null : _check,
+              icon: _checking
+                  ? SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Theme.of(context).colorScheme.onPrimary,
                       ),
-                    ),
-                    for (final f in items)
-                      ListTile(
-                        leading: _opening == f.gid
-                            ? const SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Text(
-                                f.auto ? '⚡' : '💤',
-                                style: const TextStyle(fontSize: 22),
-                              ),
-                        title: Text(f.name),
-                        subtitle: Text(
-                          [
-                            if (f.seriesDefault != null)
-                              '📌 ${f.seriesDefault!.label}'
-                            else
-                              '📌 no default',
-                            if (f.lastEpLabel != null) '🆕 ${f.lastEpLabel}',
-                          ].join(' · '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Tooltip(
-                              message: 'Auto-add',
-                              child: Switch(
-                                value: f.auto,
-                                onChanged: (_) => _toggleAuto(f),
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.more_vert),
-                              onPressed: () => _menu(f),
-                            ),
-                          ],
-                        ),
-                        onTap: () => _open(f),
-                      ),
-                  ],
+                    )
+                  : const Icon(Icons.new_releases_outlined),
+              label: Text(_checking ? 'Checking…' : 'Check episodes'),
+            ),
+      body: DataPane(
+        loaded: items != null,
+        error: _error,
+        busy: _busy,
+        onRefresh: _load,
+        skeleton: const SkeletonList(maxWidth: 1160),
+        empty: items == null || items.isNotEmpty
+            ? null
+            : EmptyState(
+                icon: Icons.star_border,
+                title: 'No favorites yet',
+                message:
+                    'Open a series and add it to your favorites to hear about '
+                    'new episodes, or have them added for you.',
+                actionLabel: 'Browse series',
+                onAction: AppScope.of(context).can('browse')
+                    ? () => ShellNav.maybeOf(context)?.goTo('Browse')
+                    : null,
+              ),
+        builder: (context) => CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverContentWidth(
+              maxWidth: 1160,
+              padding: const EdgeInsets.fromLTRB(
+                Space.lg,
+                Space.sm,
+                Space.lg,
+                Space.fabClearance,
+              ),
+              sliver: SliverCardGrid(
+                itemCount: items!.length,
+                itemBuilder: (_, i) => FavoriteCard(
+                  key: ValueKey(items[i].gid),
+                  favorite: items[i],
+                  auto: _pending[items[i].gid] ?? items[i].auto,
+                  opening: _opening == items[i].gid,
+                  onOpen: () => _open(items[i]),
+                  onAuto: (on) => _toggleAuto(items[i], on: on),
+                  onMenu: () => _menu(items[i]),
                 ),
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One starred series: newest episode, what new ones are added with, and the
+/// auto-add switch.
+class FavoriteCard extends StatelessWidget {
+  const FavoriteCard({
+    required this.favorite,
+    required this.auto,
+    required this.opening,
+    required this.onOpen,
+    required this.onAuto,
+    required this.onMenu,
+    super.key,
+  });
+  final Favorite favorite;
+
+  /// What the switch shows; ahead of [favorite] while a change is on its way.
+  final bool auto;
+  final bool opening;
+  final VoidCallback onOpen;
+  final ValueChanged<bool> onAuto;
+  final VoidCallback onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final f = favorite;
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final def = f.seriesDefault;
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          InkWell(
+            onTap: onOpen,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.lg,
+                Space.sm,
+                Space.xs,
+                Space.md,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: Space.sm),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: Space.xs,
+                        children: [
+                          TitleText(
+                            f.name,
+                            maxLines: 2,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          if (f.lastEpLabel != null)
+                            Text(
+                              'Newest episode ${f.lastEpLabel}',
+                              style: muted,
+                            ),
+                          if (def != null)
+                            DefaultSummary(def, style: muted)
+                          else
+                            Text('No default yet', style: muted),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (opening)
+                    const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          semanticsLabel: 'Opening',
+                        ),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      tooltip: 'More for ${f.name}',
+                      icon: const Icon(Icons.more_vert),
+                      onPressed: onMenu,
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Column(
+            children: [
+              const Divider(),
+              SwitchListTile(
+                value: auto,
+                onChanged: onAuto,
+                secondary: Icon(
+                  auto ? Icons.bolt : Icons.notifications_none,
+                  color: auto ? theme.colorScheme.primary : null,
+                ),
+                title: Text(
+                  auto ? 'Auto-add new episodes' : 'Only notify me',
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

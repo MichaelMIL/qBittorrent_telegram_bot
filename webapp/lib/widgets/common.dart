@@ -7,6 +7,7 @@ import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/state.dart';
 import 'package:qbit_web/theme.dart';
 
+export 'package:qbit_web/widgets/data_pane.dart';
 export 'package:qbit_web/widgets/feedback.dart';
 export 'package:qbit_web/widgets/layout.dart';
 export 'package:qbit_web/widgets/status.dart';
@@ -47,6 +48,10 @@ Future<T?> guard<T>(BuildContext context, Future<T> Function() fn) async {
     }
     if (e.settingsLocked && context.mounted) {
       AppScope.read(context).lockSettings();
+    }
+    if (e.forbidden && context.mounted) {
+      // the admin changed what this login may open: update the navigation
+      unawaited(AppScope.read(context).refreshStatus());
     }
     if (context.mounted) showSnack(context, e.message, error: true);
     return null;
@@ -120,35 +125,78 @@ Future<bool> confirm(
   return res == true;
 }
 
-/// Poster image via the backend proxy, with a neutral placeholder.
+/// Poster image via the backend proxy. A neutral tile holds its place until the
+/// artwork fades in over it, and stays when there is none.
 class Poster extends StatelessWidget {
   const Poster({required this.url, super.key, this.radius = Radii.md});
   final String url;
   final double radius;
 
+  /// Posters come from the server at most this wide (its `CACHE_MAX_WIDTH`).
+  static const _servedWidth = 500;
+
+  /// Width to decode at for a box [width] logical pixels wide, or null for the
+  /// image's own size. Steps of 100 keep a window resize from reloading all
+  /// the artwork at every pixel.
+  static int? decodeWidth(double width, double pixelRatio) {
+    if (!width.isFinite || width <= 0) return null;
+    final wanted = (width * pixelRatio / 100).ceil() * 100;
+    return wanted < _servedWidth ? wanted : null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final placeholder = Container(
-      color: scheme.surfaceContainerHighest,
-      alignment: Alignment.center,
-      child: Icon(
-        Icons.movie_outlined,
-        size: 40,
-        color: scheme.onSurfaceVariant,
+    final placeholder = ColoredBox(
+      color: scheme.surfaceContainerHigh,
+      child: Center(
+        child: Icon(
+          Icons.movie_outlined,
+          size: 40,
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+        ),
       ),
     );
+    final fade = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : Motion.medium;
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: url.isEmpty
           ? placeholder
-          : Image.network(
-              AppScope.of(context).api.coverUrl(url),
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              errorBuilder: (_, _, _) => placeholder,
-              loadingBuilder: (ctx, child, progress) =>
-                  progress == null ? child : placeholder,
+          : LayoutBuilder(
+              builder: (context, box) => Image(
+                // Flutter's docs say decode sizes do nothing on the web, but
+                // the current engine honours them. A full-size poster takes
+                // 1.4 MB, so without this ~70 of them fill the image cache and
+                // scrolling back decodes everything again.
+                image: ResizeImage.resizeIfNeeded(
+                  decodeWidth(
+                    box.maxWidth,
+                    MediaQuery.devicePixelRatioOf(context),
+                  ),
+                  null,
+                  NetworkImage(AppScope.read(context).api.coverUrl(url)),
+                ),
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                excludeFromSemantics: true, // the title is always next to it
+                errorBuilder: (_, _, _) => placeholder,
+                frameBuilder: (_, image, frame, sync) => sync
+                    ? image
+                    : Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          placeholder,
+                          AnimatedOpacity(
+                            opacity: frame == null ? 0 : 1,
+                            duration: fade,
+                            curve: Curves.easeOut,
+                            child: image,
+                          ),
+                        ],
+                      ),
+              ),
             ),
     );
   }
@@ -184,11 +232,15 @@ class Mark extends StatelessWidget {
           if (icon != null) Icon(icon, size: 16, color: Colors.white),
           if (icon != null && text.isNotEmpty) const SizedBox(width: Space.xs),
           if (text.isNotEmpty)
-            Text(
-              text,
-              style: Theme.of(
-                context,
-              ).textTheme.labelMedium?.copyWith(color: Colors.white),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(
+                  context,
+                ).textTheme.labelMedium?.copyWith(color: Colors.white),
+              ),
             ),
         ],
       ),

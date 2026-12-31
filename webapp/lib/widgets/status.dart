@@ -53,6 +53,30 @@ class StateChip extends StatelessWidget {
   }
 }
 
+/// Tinted square with a glyph, leading a row or card. Decorative: say what it
+/// means in text next to it.
+///
+/// ```dart
+/// ToneBadge(Icons.bolt, tone: context.appColors.queued)
+/// ```
+class ToneBadge extends StatelessWidget {
+  const ToneBadge(this.icon, {required this.tone, super.key, this.size = 40});
+  final IconData icon;
+  final Tone tone;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      color: tone.container,
+      borderRadius: BorderRadius.circular(Radii.md),
+    ),
+    child: Icon(icon, size: size * 0.55, color: tone.onContainer),
+  );
+}
+
 /// Tinted square with the state's glyph, for `ListTile.leading`. Decorative:
 /// put the state's name ([TorrentStateInfo.label]) in text next to it.
 ///

@@ -21,9 +21,9 @@ void main() {
     expect(find.text('Wrong password'), findsOneWidget);
     expect(state.connected, isFalse);
     await login(tester, state, server);
-    expectVisible(find.text('🆕 New on HeBits')); // Browse is the home screen
+    expectVisible(find.text('New on HeBits')); // Browse is the home screen
     await openSearch(tester);
-    expectVisible(find.text('Search HeBits…'));
+    expectVisible(find.byType(TextField));
     await finish(tester, state);
   });
 
@@ -47,10 +47,7 @@ void main() {
     expect(find.textContaining('3 releases'), findsOneWidget);
     expect(find.text('Fauda.S05E11.1080p.WEB.H264-NTb'), findsOneWidget);
     expect(find.text('Favorite'), findsOneWidget);
-    expect(
-      find.textContaining('📌 Default: 🏷 michael + 📁 tv + 📐 1080p'),
-      findsOneWidget,
-    );
+    expect(find.text('Series default'), findsOneWidget);
 
     // switch season
     await tester.tap(find.text('S04'));
@@ -62,11 +59,11 @@ void main() {
     // add flow with a series default → "use default" dialog → add
     await tester.tap(find.text('Fauda.S05E11.1080p.WEB.H264-NTb'));
     await tester.pump();
-    expect(find.textContaining('This series has a default'), findsOneWidget);
+    expect(find.text('Add with the series default?'), findsOneWidget);
     await tester.tap(find.text('Use default'));
     await settle(tester, 20);
     expect(server.calls, contains('POST /api/add/hebits'));
-    expect(find.textContaining('✅ Added Fauda.S05E11'), findsOneWidget);
+    expect(find.textContaining('Added Fauda.S05E11'), findsOneWidget);
     await finish(tester, state);
   });
 
@@ -91,7 +88,7 @@ void main() {
     await tester.tap(find.text('tv'));
     await settle(tester, 20);
     expect(server.calls, contains('POST /api/add/hebits'));
-    expect(find.textContaining('Make 📁 “tv” the default'), findsOneWidget);
+    expect(find.textContaining('Make “tv” the default'), findsOneWidget);
     await tester.tap(find.text('1080p'));
     await settle(tester);
     expect(server.calls, contains('PUT /api/defaults/1234'));
@@ -104,13 +101,14 @@ void main() {
     final state = await boot(tester, server, size: const Size(390, 1500));
     await login(tester, state, server);
 
-    await tester.tap(find.text('Library'));
+    await openPage(tester, 'Library');
     await settle(tester);
     expect(find.text('Fauda.S05E10.1080p.WEB.H264-NTb'), findsOneWidget);
-    expect(find.text('42.0%'), findsOneWidget);
-    expect(find.text('100%'), findsOneWidget);
+    expect(find.text('Downloading · 42.0%'), findsOneWidget);
+    expect(find.text('Complete'), findsOneWidget);
     await tester.tap(find.text('Fauda.S05E10.1080p.WEB.H264-NTb'));
     await settle(tester);
+    expect(find.text('42.0%'), findsOneWidget);
     expect(find.text('Pause'), findsOneWidget);
     expect(find.text('/Volumes/Media/TV'), findsOneWidget);
     await tester.tap(find.text('Pause'));
@@ -119,16 +117,16 @@ void main() {
     await tester.pageBack();
     await settle(tester);
 
-    await tester.tap(find.text('Favorites'));
+    await openPage(tester, 'Favorites');
     await settle(tester);
     expect(find.text('Fauda (2015)'), findsOneWidget);
-    expect(find.textContaining('🆕 S05E10'), findsOneWidget);
+    expect(find.textContaining('S05E10'), findsOneWidget);
     await tester.tap(find.byType(Switch));
     await settle(tester);
     expect(server.favAuto, isTrue);
-    expect(find.textContaining('⚡ Auto-add on'), findsOneWidget);
+    expect(find.textContaining('Auto-add on'), findsOneWidget);
 
-    await tester.tap(find.text('Activity'));
+    await openPage(tester, 'Activity');
     await settle(tester);
     expect(
       find.textContaining('The Bear (2022) — new episode: S04E03'),
@@ -137,30 +135,27 @@ void main() {
     expect(find.text('The.Bear.S04E03.1080p.WEB.H264-NTb'), findsOneWidget);
     expect(find.textContaining('Fauda (2015) — auto-added'), findsOneWidget);
     expect(find.textContaining('Stalled at 42%'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Scan Plex now'), 200);
+    await reveal(tester, find.text('Scan Plex now'));
     expect(find.text('Scan Plex now'), findsOneWidget);
     await tester.tap(find.text('Mark all read'));
     await settle(tester);
     expect(server.calls, contains('POST /api/events/read'));
 
-    await tester.tap(find.text('Settings'));
+    await openPage(tester, 'Settings');
     await settle(tester);
     expect(find.textContaining('42 torrents'), findsOneWidget);
     // let the snackbar expire and finish its exit animation (it eats taps)
     await tester.pump(const Duration(seconds: 6));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    await tester.scrollUntilVisible(
-      find.text('Auto-scan Plex after downloads'),
-      200,
-    );
+    await reveal(tester, find.text('Auto-scan Plex after downloads'));
     expect(find.text('Auto-scan Plex after downloads'), findsOneWidget);
     await tester.tap(find.text('Auto-scan Plex after downloads'));
     await settle(tester);
     expect(server.calls, contains('PATCH /api/settings'));
     expect(server.settings['auto_plex_scan'], isTrue);
-    await tester.scrollUntilVisible(find.text('Validate HeBits cookie'), 200);
-    await tester.tap(find.text('Validate HeBits cookie'));
+    await reveal(tester, find.text('Check cookie'));
+    await tester.tap(find.text('Check cookie'));
     await settle(tester, 20);
     expect(find.textContaining('logged in as “michael”'), findsOneWidget);
     await finish(tester, state);
@@ -172,7 +167,7 @@ void main() {
     server.settingsLocked = true;
     final state = await boot(tester, server, size: const Size(390, 1500));
     await login(tester, state, server);
-    await tester.tap(find.text('Settings'));
+    await openPage(tester, 'Settings');
     await settle(tester);
     expectVisible(find.text('Settings are locked'));
     expect(find.text('Auto-scan Plex after downloads'), findsNothing);
@@ -185,20 +180,23 @@ void main() {
     await tester.enterText(find.byType(TextField).last, 'lock');
     await tester.tap(find.text('Unlock'));
     await settle(tester);
-    expectVisible(find.text('7 posters · 120.6 KiB on disk'));
+    expect(find.byType(NavigationBar), findsOneWidget);
+    await reveal(tester, find.text('Clear cache'));
+    expectVisible(find.text('Poster cache: 7 posters, 120.6 KiB'));
     expectVisible(find.text('limit 1.00 GiB · cleared every 7 d'));
 
     await tester.tap(find.text('Clear cache'));
     await settle(tester, 20);
     expect(server.cacheClears, 1);
-    expectVisible(find.textContaining('Cache cleared — 7 posters'));
+    expectVisible(find.textContaining('Cache cleared: 7 posters'));
 
     // the server would refuse a change without the token; with it, it works
     await tester.pump(const Duration(seconds: 6)); // snackbar out of the way
     await tester.pump(const Duration(seconds: 1));
-    await tester.scrollUntilVisible(
+    await reveal(
+      tester,
       find.text('Auto-scan Plex after downloads'),
-      200,
+      delta: -200,
     );
     await tester.tap(find.text('Auto-scan Plex after downloads'));
     await settle(tester);
@@ -221,12 +219,13 @@ void main() {
     expect(state.connected, isTrue);
     expect(state.role, 'user');
 
-    // phone bar: Browse only (search is an icon), no Library/Settings
-    expectVisible(find.text('🆕 New on HeBits'));
+    // phone bar: only the enabled pages, and "More" for logging out
+    expectVisible(find.text('New on HeBits'));
     expect(find.text('Library'), findsNothing);
     expect(find.text('Favorites'), findsNothing);
     expect(find.text('Settings'), findsNothing);
-    expect(find.byTooltip('Search HeBits'), findsOneWidget);
+    expect(find.text('Search'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
 
     // detail card: no favorites button, but adding is allowed
     await settle(tester);
@@ -238,7 +237,10 @@ void main() {
     await settle(tester);
     await tester.pump(const Duration(seconds: 1)); // route transition done
 
-    await tester.tap(find.widgetWithIcon(IconButton, Icons.logout));
+    await tester.tap(find.text('More'));
+    await animate(tester);
+    expect(find.text('Logged in as user'), findsOneWidget);
+    await tester.tap(find.text('Log out'));
     await settle(tester);
     expect(state.connected, isFalse);
     expect(find.text('Connect'), findsOneWidget);
@@ -249,14 +251,11 @@ void main() {
     final state = await boot(tester, server, size: const Size(390, 1800));
     await login(tester, state, server);
     expect(state.role, 'admin');
-    await tester.tap(find.text('Settings'));
+    await openPage(tester, 'Settings');
     await settle(tester);
     await tester.pump(const Duration(seconds: 6));
     await tester.pump(const Duration(seconds: 1));
-    await tester.scrollUntilVisible(
-      find.widgetWithText(SwitchListTile, 'Library'),
-      200,
-    );
+    await reveal(tester, find.widgetWithText(SwitchListTile, 'Library'));
     await tester.tap(find.widgetWithText(SwitchListTile, 'Library'));
     await settle(tester);
     expect(server.userPages['library'], isTrue);
@@ -269,7 +268,7 @@ void main() {
   ) async {
     final state = await boot(tester, server, size: const Size(1200, 900));
     await login(tester, state, server);
-    await tester.tap(find.text('NAS'));
+    await openPage(tester, 'NAS');
     await settle(tester);
     expectVisible(find.text('Media NAS · TS-464'));
     expectVisible(find.textContaining('2 alerts · reported'));
@@ -277,7 +276,7 @@ void main() {
     expectVisible(find.text('61 °C'));
     expectVisible(find.text('DataVol1'));
     expectVisible(find.textContaining('93.6% used'));
-    expectVisible(find.text('vol DataVol1 usage'));
+    expectVisible(find.text('Volume DataVol1 is 94% full'));
 
     await tester.tap(find.text('Refresh now'));
     await tester.pump();
@@ -286,7 +285,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3)); // the 2 s wait between polls
     await settle(tester, 20);
     expect(server.nasRefreshRequests, 1);
-    expectVisible(find.text('✅ Fresh report received.'));
+    expectVisible(find.text('Fresh report received.'));
     await finish(tester, state);
   });
 
@@ -296,10 +295,10 @@ void main() {
       final state = await boot(tester, server, size: const Size(1200, 800));
       await login(tester, state, server);
       expect(find.byType(NavigationRail), findsOneWidget);
-      await tester.tap(find.text('Plex'));
+      await openPage(tester, 'Plex');
       await settle(tester);
       expect(find.text('TV Shows'), findsOneWidget);
-      expect(find.text('⏳ scanning…'), findsOneWidget);
+      expect(find.text('Scanning…'), findsOneWidget);
       await tester.tap(find.text('Movies'));
       await settle(tester);
       expect(server.calls, contains('POST /api/plex/scan'));

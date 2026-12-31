@@ -1,5 +1,6 @@
 // Plain data classes mirroring the API's JSON.
 
+import 'package:material_ui/material_ui.dart' show IconData, Icons, immutable;
 import 'package:qbit_web/api/client.dart';
 
 /// Typed view of a nested JSON object (empty when absent or not an object).
@@ -24,6 +25,42 @@ double _double(dynamic v) =>
     v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
 String _str(dynamic v) => v == null ? '' : '$v';
 
+/// An icon with its text, for data the server decorates with emoji.
+@immutable
+class IconLabel {
+  const IconLabel(this.icon, this.text, {this.meaning});
+
+  /// A HeBits category such as '📺 TV' or '🎬 Movies': the emoji becomes an
+  /// icon. A category this app has never heard of keeps its text, unadorned.
+  factory IconLabel.category(String raw) {
+    final text = raw.replaceFirst(_leadingSymbols, '').trim();
+    return IconLabel(_categoryIcons[text], text.isEmpty ? raw : text);
+  }
+
+  final IconData? icon;
+  final String text;
+
+  /// What the icon stands for ('Tag', 'Category'), for screen readers.
+  final String? meaning;
+
+  static final RegExp _leadingSymbols = RegExp(
+    r'^[^\p{L}\p{N}]+',
+    unicode: true,
+  );
+  static const Map<String, IconData> _categoryIcons = {
+    'Movies': Icons.movie_outlined,
+    'Movie Packs': Icons.movie_outlined,
+    'TV': Icons.tv,
+    'Theater': Icons.theater_comedy_outlined,
+    'Apps': Icons.apps,
+    'Games': Icons.sports_esports_outlined,
+    'Music': Icons.music_note_outlined,
+    'Books': Icons.menu_book_outlined,
+    'Porn': Icons.no_adult_content,
+    'Other': Icons.inventory_2_outlined,
+  };
+}
+
 /// Where a HeBits release stands in qBittorrent (see decorate_local_status).
 class LocalStatus {
   LocalStatus(this.status, this.progress);
@@ -33,16 +70,27 @@ class LocalStatus {
   static LocalStatus? from(dynamic j) =>
       j is Map ? LocalStatus(_str(j['status']), _double(j['progress'])) : null;
 
-  String get mark => switch (status) {
-    'done' => '✅',
-    'dl' => '⏬${(progress * 100).round()}%',
-    _ => '📥',
+  bool get downloading => status == 'dl';
+
+  /// 'dl' progress as '42%', otherwise empty: the icon says it all.
+  String get percent => downloading ? '${(progress * 100).round()}%' : '';
+
+  IconData get icon => switch (status) {
+    'done' => Icons.check_circle,
+    'dl' => Icons.downloading,
+    _ => Icons.history,
   };
 
   String get label => switch (status) {
     'done' => 'Downloaded',
     'dl' => 'Downloading ${(progress * 100).round()}%',
     'gone' => 'Added before, gone from qBittorrent',
+    _ => 'Added before',
+  };
+
+  /// [label] without the details, for a chip.
+  String get shortLabel => switch (status) {
+    'done' || 'dl' => label,
     _ => 'Added before',
   };
 }
@@ -103,12 +151,18 @@ class SeriesDefault {
   static SeriesDefault? maybe(dynamic j) =>
       j is Map ? SeriesDefault.fromJson(jsonMap(j)) : null;
 
-  /// '🏷 tag + 📁 category + 📐 res' like the bot's default_label.
-  String get label => [
-    if (tag != null && tag!.isNotEmpty) '🏷 $tag',
-    if (category.isNotEmpty) '📁 $category',
-    if (resolution != null) '📐 $resolution',
-  ].join(' + ');
+  /// Tag, category and resolution, those that are set.
+  List<IconLabel> get parts => [
+    if (tag != null && tag!.isNotEmpty)
+      IconLabel(Icons.label_outline, tag!, meaning: 'Tag'),
+    if (category.isNotEmpty)
+      IconLabel(Icons.folder_outlined, category, meaning: 'Category'),
+    if (resolution != null)
+      IconLabel(Icons.aspect_ratio, resolution!, meaning: 'Resolution'),
+  ];
+
+  /// [parts] as one line of text: 'michael · tv · 1080p'.
+  String get label => parts.map((p) => p.text).join(' · ');
 
   Map<String, dynamic> toJson() => {
     'name': name,
@@ -148,7 +202,9 @@ class Group {
 
   String get title => nameEn.isNotEmpty
       ? nameEn
-      : (nameHe.isNotEmpty ? nameHe : torrents.first.title);
+      : nameHe.isNotEmpty
+      ? nameHe
+      : torrents.firstOrNull?.title ?? 'Untitled';
   String get titleWithYear => year.isNotEmpty ? '$title ($year)' : title;
   String get query => nameEn.isNotEmpty ? nameEn : nameHe;
   bool get isSeries => torrents.any((t) => t.episode.isNotEmpty);
@@ -165,10 +221,15 @@ class Group {
   bool get anyFree => torrents.any((t) => t.free);
   bool get anySnatched => torrents.any((t) => t.snatched);
   int get totalSeeders => torrents.fold(0, (a, t) => a + t.seeders);
-  List<String> get resolutions => ({
-    for (final t in torrents)
-      if (t.resolution.isNotEmpty) t.resolution,
-  }.toList()..sort());
+
+  /// Lowest first, by number: '720p' before '1080p'.
+  List<String> get resolutions {
+    int lines(String r) => int.tryParse(r.replaceAll(RegExp(r'\D'), '')) ?? 0;
+    return {
+      for (final t in torrents)
+        if (t.resolution.isNotEmpty) t.resolution,
+    }.toList()..sort((a, b) => lines(a).compareTo(lines(b)));
+  }
 }
 
 class SearchPage {
@@ -293,7 +354,7 @@ class Favorite {
   final String gid;
   final String name;
   final String query;
-  final bool auto;
+  bool auto;
   final List<int>? lastEp;
   final SeriesDefault? seriesDefault;
 
@@ -316,14 +377,24 @@ class PlexSection {
   final String type;
   final bool refreshing;
 
-  String get icon => switch (type) {
-    'movie' => '🎬',
-    'show' => '📺',
-    'artist' => '🎵',
-    'photo' => '🖼',
-    _ => '📁',
+  IconData get icon => switch (type) {
+    'movie' => Icons.movie_outlined,
+    'show' => Icons.tv,
+    'artist' => Icons.music_note_outlined,
+    'photo' => Icons.photo_outlined,
+    _ => Icons.folder_outlined,
   };
-  String get label => '$icon $title';
+
+  /// What the library holds, in words.
+  String get typeLabel => switch (type) {
+    'movie' => 'Movies',
+    'show' => 'TV shows',
+    'artist' => 'Music',
+    'photo' => 'Photos',
+    _ => type,
+  };
+
+  String get label => title;
 }
 
 /// One entry of the notification feed (what the bot would have messaged).

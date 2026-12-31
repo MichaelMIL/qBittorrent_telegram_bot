@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -8,7 +7,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/common.dart';
+import 'package:qbit_web/widgets/release_row.dart';
+import 'package:qbit_web/widgets/sheets.dart';
 
 /// What is being added: a HeBits release, a magnet link, or a .torrent file.
 class AddSource {
@@ -50,7 +52,7 @@ typedef Choice = String?;
 
 const _newSentinel = '\u0000new';
 
-/// Bottom sheet listing qBittorrent tags or categories with "new" and "none".
+/// List of qBittorrent tags or categories with "new" and "none".
 Future<Choice> pickLabel(
   BuildContext context, {
   required String title,
@@ -58,71 +60,63 @@ Future<Choice> pickLabel(
   required String noneLabel,
   required String newLabel,
   required IconData icon,
+  String? subtitle,
   String? current,
   bool allowNone = true,
 }) async {
-  final choice = await showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (ctx) => DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.6,
-      maxChildSize: 0.95,
-      builder: (ctx, controller) => ListView(
-        controller: controller,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text(title, style: Theme.of(ctx).textTheme.titleMedium),
-          ),
-          for (final o in options)
-            ListTile(
-              leading: Icon(icon),
-              title: Text(o),
-              trailing: o == current ? const Icon(Icons.check) : null,
-              onTap: () => Navigator.pop(ctx, o),
-            ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.add),
-            title: Text(newLabel),
-            onTap: () => Navigator.pop(ctx, _newSentinel),
-          ),
-          if (allowNone)
-            ListTile(
-              leading: const Icon(Icons.block),
-              title: Text(noneLabel),
-              onTap: () => Navigator.pop(ctx, ''),
-            ),
-          const SizedBox(height: 24),
-        ],
+  final choice = await showPicker<String>(
+    context,
+    title: title,
+    subtitle: subtitle,
+    children: (ctx, _) => [
+      if (allowNone)
+        ListTile(
+          leading: const Icon(Icons.block),
+          title: Text(noneLabel),
+          onTap: () => Navigator.pop(ctx, ''),
+        ),
+      for (final o in options)
+        ListTile(
+          leading: Icon(icon),
+          title: Text(o),
+          selected: o == current,
+          trailing: o == current ? const Icon(Icons.check) : null,
+          onTap: () => Navigator.pop(ctx, o),
+        ),
+      const Divider(height: Space.lg),
+      ListTile(
+        leading: const Icon(Icons.add),
+        title: Text(newLabel),
+        onTap: () => Navigator.pop(ctx, _newSentinel),
       ),
-    ),
+    ],
   );
-  if (choice == null) return null;
-  if (choice == _newSentinel) {
-    if (!context.mounted) return null;
-    final name = await promptText(context, title: newLabel, hint: 'Name');
-    return name?.replaceAll(',', ' ').trim();
-  }
-  return choice;
+  if (choice != _newSentinel) return choice;
+  if (!context.mounted) return null;
+  final name = await promptText(
+    context,
+    title: newLabel.replaceAll('…', ''),
+    hint: 'Name',
+  );
+  return name?.replaceAll(',', ' ').trim();
 }
 
 Future<Choice> pickTag(
   BuildContext context, {
   String? current,
-  String title = 'Tag it?',
+  String title = 'Choose a tag',
+  String? subtitle,
 }) async {
   final api = AppScope.read(context).api;
-  final tags = await guard(context, () async {
-    final r = await api.get('/api/tags');
-    return [for (final t in (r['tags'] as List)) '$t'];
-  });
+  final tags = await guard(
+    context,
+    () async => stringList((await api.get('/api/tags'))['tags']),
+  );
   if (tags == null || !context.mounted) return null;
   return pickLabel(
     context,
     title: title,
+    subtitle: subtitle,
     options: tags,
     noneLabel: 'No tag',
     newLabel: 'New tag…',
@@ -134,18 +128,20 @@ Future<Choice> pickTag(
 Future<Choice> pickCategory(
   BuildContext context, {
   String? current,
-  String title = 'Category?',
+  String title = 'Choose a category',
+  String? subtitle,
   bool allowNone = true,
 }) async {
   final api = AppScope.read(context).api;
-  final cats = await guard(context, () async {
-    final r = await api.get('/api/categories');
-    return [for (final c in (r['categories'] as List)) '$c'];
-  });
+  final cats = await guard(
+    context,
+    () async => stringList((await api.get('/api/categories'))['categories']),
+  );
   if (cats == null || !context.mounted) return null;
   return pickLabel(
     context,
     title: title,
+    subtitle: subtitle,
     options: cats,
     noneLabel: 'No category',
     newLabel: 'New category…',
@@ -162,38 +158,46 @@ Future<String?> pickResolution(
   BuildContext context, {
   String? title,
   String? body,
+  String cancel = 'Cancel',
 }) {
   return showDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: Text(title ?? '📐 Preferred resolution?'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (body != null) ...[Text(body), const SizedBox(height: 16)],
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final r in resolutions)
-                ActionChip(
-                  label: Text(r),
-                  onPressed: () => Navigator.pop(ctx, r),
-                ),
-              ActionChip(
-                avatar: const Icon(Icons.public, size: 18),
-                label: const Text('Any resolution'),
-                onPressed: () => Navigator.pop(ctx, ''),
-              ),
+      title: Text(title ?? 'Preferred resolution'),
+      scrollable: true,
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (body != null) ...[
+              Text(body),
+              const SizedBox(height: Space.lg),
             ],
-          ),
-        ],
+            Wrap(
+              spacing: Space.sm,
+              runSpacing: Space.sm,
+              children: [
+                for (final r in resolutions)
+                  ActionChip(
+                    label: Text(r),
+                    onPressed: () => Navigator.pop(ctx, r),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.all_inclusive, size: 18),
+                  label: const Text('Any resolution'),
+                  onPressed: () => Navigator.pop(ctx, ''),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
+          child: Text(cancel),
         ),
       ],
     ),
@@ -215,8 +219,23 @@ Future<bool> startAdd(BuildContext context, AddSource source) async {
     final choice = await showDialog<_DefaultChoice>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(source.title, style: const TextStyle(fontSize: 16)),
-        content: Text('📌 This series has a default: ${def.label}. Use it?'),
+        title: const Text('Add with the series default?'),
+        scrollable: true,
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TitleText(source.title, maxLines: 3),
+              const SizedBox(height: Space.md),
+              DefaultSummary(
+                def,
+                style: Theme.of(ctx).textTheme.titleSmall,
+              ),
+            ],
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, _DefaultChoice.forget),
@@ -236,11 +255,14 @@ Future<bool> startAdd(BuildContext context, AddSource source) async {
     if (choice == null) return false;
     if (choice == _DefaultChoice.forget) {
       if (!context.mounted) return false;
-      await guard(
+      final forgotten = await guard(
         context,
         () => state.api.delete('/api/defaults/${source.gid}'),
       );
-      if (context.mounted) showSnack(context, '🗑 Default forgotten.');
+      if (forgotten != null) {
+        state.bumpFavorites();
+        if (context.mounted) showSnack(context, 'Series default forgotten.');
+      }
     }
     if (choice == _DefaultChoice.use) {
       useDefault = true;
@@ -251,22 +273,17 @@ Future<bool> startAdd(BuildContext context, AddSource source) async {
 
   if (!useDefault) {
     if (!context.mounted) return false;
-    final t = await pickTag(context, title: '📄 ${source.title}\nTag it?');
+    final t = await pickTag(context, subtitle: source.title);
     if (t == null) return false;
     tag = t.isEmpty ? null : t;
     if (!context.mounted) return false;
-    final c = await pickCategory(
-      context,
-      title: tag == null
-          ? 'No tag. Now pick a category:'
-          : '🏷 “$tag”. Now pick a category:',
-    );
+    final c = await pickCategory(context, subtitle: source.title);
     if (c == null) return false;
     category = c.isEmpty ? null : c;
   }
   if (!context.mounted) return false;
 
-  showSnack(context, '⏳ Adding ${source.title}…');
+  showSnack(context, 'Adding ${source.title}…');
   Json? result;
   try {
     if (source.tid != null) {
@@ -293,7 +310,7 @@ Future<bool> startAdd(BuildContext context, AddSource source) async {
       );
     }
   } on ApiException catch (e) {
-    if (context.mounted) showSnack(context, '⚠️ ${e.message}', error: true);
+    if (context.mounted) showSnack(context, e.message, error: true);
     return false;
   }
   if (!context.mounted) return true;
@@ -304,9 +321,9 @@ Future<bool> startAdd(BuildContext context, AddSource source) async {
   ];
   final suffix = parts.isEmpty ? '' : ' with ${parts.join(' and ')}';
   final watched = result['watched'] == true
-      ? " 🔔 You'll be notified when it's done."
+      ? " You'll be notified when it's done."
       : '';
-  showSnack(context, '✅ Added ${source.title}$suffix.$watched');
+  showSnack(context, 'Added ${source.title}$suffix.$watched');
   unawaited(state.refreshStatus());
 
   if (result['offer_default'] == true &&
@@ -315,10 +332,12 @@ Future<bool> startAdd(BuildContext context, AddSource source) async {
     final series = source.series ?? source.title;
     final res = await pickResolution(
       context,
-      title: '📌 Make 📁 “$category” the default for “$series”?',
+      title: 'Make “$category” the default for this series?',
       body:
-          'Next episodes then add in one tap. ⚡ Auto-add only grabs new episodes in the '
-          'chosen resolution; anything else is offered as a notification instead.',
+          'New episodes of $series can then be added in one tap. Auto-add only '
+          'grabs episodes in the resolution you choose here; anything else is '
+          'offered as a notification instead.',
+      cancel: 'Not now',
     );
     if (res == null || !context.mounted) return true;
     final saved = await guard(
@@ -330,15 +349,16 @@ Future<bool> startAdd(BuildContext context, AddSource source) async {
         'resolution': res.isEmpty ? null : res,
       }),
     );
-    if (saved != null && context.mounted) {
-      showSnack(context, '📌 Default for “$series”: ${saved['label']}');
+    if (saved != null) {
+      state.bumpFavorites();
+      if (context.mounted) showSnack(context, 'Default saved for $series.');
     }
   }
   return true;
 }
 
 /// Tag → category → resolution wizard used from the favorites screen to set
-/// (or edit) a series default; optionally flips ⚡ auto-add on afterwards.
+/// (or edit) a series default; optionally flips auto-add on afterwards.
 Future<bool> runDefaultWizard(
   BuildContext context, {
   required String gid,
@@ -349,21 +369,22 @@ Future<bool> runDefaultWizard(
   final state = AppScope.read(context);
   final t = await pickTag(
     context,
-    title: '⚡ $name\nPick a 🏷 tag for new episodes:',
+    title: 'Tag for new episodes',
+    subtitle: name,
     current: current?.tag,
   );
   if (t == null || !context.mounted) return false;
   final c = await pickCategory(
     context,
-    title: '⚡ $name\nPick a 📁 category (where auto-added episodes go):',
+    title: 'Category for new episodes',
+    subtitle: name,
     current: current?.category,
     allowNone: false,
   );
   if (c == null || c.isEmpty || !context.mounted) return false;
   final r = await pickResolution(
     context,
-    title: '📐 Preferred resolution for “$name”?',
-    body: 'Auto-add only grabs episodes in this resolution.',
+    body: 'For $name. Auto-add only grabs episodes in this resolution.',
   );
   if (r == null || !context.mounted) return false;
   final saved = await guard(
@@ -376,21 +397,19 @@ Future<bool> runDefaultWizard(
     }),
   );
   if (saved == null) return false;
-  if (enableAuto) {
-    if (!context.mounted) return true;
+  if (enableAuto && context.mounted) {
     final ok = await guard(
       context,
       () => state.api.patch('/api/favorites/$gid', {'auto': true}),
     );
-    if (context.mounted) {
-      showSnack(
-        context,
-        ok == null ? '📌 Default saved' : '📌 Default saved — ⚡ auto-add is on',
-      );
+    // on failure the error is already on screen; the default was saved
+    if (ok != null && context.mounted) {
+      showSnack(context, 'Default saved, auto-add is on.');
     }
   } else if (context.mounted) {
-    showSnack(context, '📌 Default saved: ${saved['label']}');
+    showSnack(context, 'Default saved for $name.');
   }
+  state.bumpFavorites();
   return true;
 }
 
@@ -407,43 +426,31 @@ Future<SeriesDefault?> fetchDefault(BuildContext context, String gid) async {
 
 /// "Add something" entry point: magnet link or .torrent file.
 Future<void> addManually(BuildContext context) async {
-  final which = await showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    builder: (ctx) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: const Icon(Icons.link),
-            title: const Text('Magnet link'),
-            subtitle: const Text('Paste a magnet: URL'),
-            onTap: () => Navigator.pop(ctx, 'magnet'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.upload_file),
-            title: const Text('.torrent file'),
-            subtitle: const Text('Pick a file from this device'),
-            onTap: () => Navigator.pop(ctx, 'file'),
-          ),
-          const SizedBox(height: 12),
-        ],
+  final which = await showPicker<String>(
+    context,
+    title: 'Add torrent',
+    children: (ctx, _) => [
+      ListTile(
+        leading: const Icon(Icons.link),
+        title: const Text('Magnet link'),
+        subtitle: const Text('Paste a magnet: address'),
+        onTap: () => Navigator.pop(ctx, 'magnet'),
       ),
-    ),
+      ListTile(
+        leading: const Icon(Icons.upload_file),
+        title: const Text('.torrent file'),
+        subtitle: const Text('Pick a file from this device'),
+        onTap: () => Navigator.pop(ctx, 'file'),
+      ),
+    ],
   );
   if (which == null || !context.mounted) return;
   if (which == 'magnet') {
-    final magnet = await promptText(
-      context,
-      title: '🧲 Magnet link',
-      hint: 'magnet:?xt=urn:btih:…',
-      multiline: true,
+    final magnet = await showDialog<String>(
+      context: context,
+      builder: (_) => const _MagnetDialog(),
     );
     if (magnet == null || !context.mounted) return;
-    if (!magnet.startsWith('magnet:')) {
-      showSnack(context, "That isn't a magnet link.", error: true);
-      return;
-    }
     await startAdd(context, AddSource.magnet(magnet));
   } else {
     final picked = await FilePicker.platform.pickFiles(
@@ -455,4 +462,61 @@ Future<void> addManually(BuildContext context) async {
     if (file == null || file.bytes == null || !context.mounted) return;
     await startAdd(context, AddSource.file(file.bytes, file.name));
   }
+}
+
+/// Asks for a magnet link and only closes with something that looks like one.
+class _MagnetDialog extends StatefulWidget {
+  const _MagnetDialog();
+
+  @override
+  State<_MagnetDialog> createState() => _MagnetDialogState();
+}
+
+class _MagnetDialogState extends State<_MagnetDialog> {
+  final _link = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _link.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final link = _link.text.trim();
+    if (link.toLowerCase().startsWith('magnet:')) {
+      return Navigator.pop(context, link);
+    }
+    setState(() => _error = 'A magnet link starts with “magnet:”');
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Magnet link'),
+    scrollable: true,
+    content: SizedBox(
+      width: 480,
+      child: TextField(
+        controller: _link,
+        autofocus: true,
+        minLines: 3,
+        maxLines: 6,
+        keyboardType: TextInputType.multiline,
+        decoration: InputDecoration(
+          hintText: 'magnet:?xt=urn:btih:…',
+          errorText: _error,
+        ),
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _submit, child: const Text('Continue')),
+    ],
+  );
 }

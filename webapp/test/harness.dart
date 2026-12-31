@@ -28,12 +28,15 @@ Future<AppState> boot(
   WidgetTester tester,
   FakeServer server, {
   Size size = const Size(390, 844),
+  double textScale = 1,
 }) async {
   HttpOverrides.global = null; // flutter_test blocks HTTP by default
   SharedPreferences.setMockInitialValues({'baseUrl': server.url});
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
   addTearDown(tester.view.reset);
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   final state = AppState();
   await tester.runAsync(state.init);
   await tester.pumpWidget(AppScope(state: state, child: const QbitApp()));
@@ -59,22 +62,65 @@ Future<void> login(
 ) async {
   expect(find.text('Connect'), findsOneWidget);
   await tester.enterText(find.byType(TextField).last, server.password);
+  await tester.ensureVisible(find.text('Connect')); // short windows
   await tester.tap(find.text('Connect'));
   await settle(tester);
   expect(state.connected, isTrue);
 }
 
-/// Switch the shell to Search: the rail item on a wide window, the search
-/// action in the Browse app bar on a phone (Search has no bottom-bar slot).
-Future<void> openSearch(WidgetTester tester) async {
-  final rail = find.text('Search');
-  if (isVisible(rail)) {
-    await tester.tap(rail);
-  } else {
-    await tester.tap(find.byTooltip('Search HeBits'));
-  }
+/// Let an opening or closing sheet, dialog or page finish its animation.
+Future<void> animate(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
   await tester.pump();
 }
+
+/// Scroll the list on screen until [finder] is well inside it, so a tap lands.
+Future<void> reveal(
+  WidgetTester tester,
+  Finder finder, {
+  double delta = 200,
+}) async {
+  await tester.scrollUntilVisible(finder, delta);
+  await tester.ensureVisible(finder);
+  await tester.pump();
+}
+
+/// Switch the shell to the page called [label]: its slot in the bottom bar or
+/// rail, or its line in the "More" list where it has none.
+Future<void> openPage(WidgetTester tester, String label) async {
+  Finder slot(String text) => find
+      .descendant(
+        of: find.byWidgetPredicate(
+          (w) => w is NavigationBar || w is NavigationRail,
+        ),
+        matching: find.text(text),
+      )
+      .hitTestable();
+  // a short rail has no labels, only tooltips
+  Finder icon(String text) => find
+      .descendant(
+        of: find.byType(NavigationRail),
+        matching: find.byTooltip(text),
+      )
+      .hitTestable();
+  for (final target in [slot(label), icon(label)]) {
+    if (target.evaluate().isNotEmpty) {
+      await tester.tap(target.first);
+      return tester.pump();
+    }
+  }
+  final more = slot('More').evaluate().isNotEmpty ? slot('More') : icon('More');
+  await tester.tap(more.first);
+  await animate(tester);
+  final line = find.widgetWithText(ListTile, label);
+  await tester.ensureVisible(line);
+  await tester.tap(line);
+  await animate(tester);
+}
+
+/// Switch the shell to Search.
+Future<void> openSearch(WidgetTester tester) => openPage(tester, 'Search');
 
 /// Whether at least one widget matched by [finder] is actually shown.
 ///

@@ -134,18 +134,18 @@ class SkeletonCard extends StatelessWidget {
   Widget build(BuildContext context) => const Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Expanded(
+      AspectRatio(
+        aspectRatio: 2 / 3,
         child: SkeletonBox(
           width: double.infinity,
           height: double.infinity,
           radius: Radii.md,
         ),
       ),
-      SizedBox(height: Space.sm),
+      SizedBox(height: Space.md),
       SkeletonBox(width: 130, height: 14),
       SizedBox(height: Space.sm),
       SkeletonBox(width: 80, height: 10),
-      SizedBox(height: Space.md),
     ],
   );
 }
@@ -189,8 +189,11 @@ class SkeletonGrid extends StatelessWidget {
     child: GridView.builder(
       primary: false,
       physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(Space.md),
-      gridDelegate: posterGridDelegate,
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.lg,
+        vertical: Space.md,
+      ),
+      gridDelegate: PosterGridDelegate.of(context),
       itemCount: count,
       itemBuilder: (_, _) => const SkeletonCard(),
     ),
@@ -271,31 +274,6 @@ class ErrorState extends StatelessWidget {
       actionLabel: retryLabel,
       onAction: onRetry,
     ),
-  );
-}
-
-/// Old single-text message. New code: [EmptyState] or [ErrorState]; delete
-/// this once no screen uses it.
-class EmptyView extends StatelessWidget {
-  const EmptyView({
-    required this.icon,
-    required this.text,
-    super.key,
-    this.onRetry,
-    this.retryLabel = 'Retry',
-  });
-  final IconData icon;
-  final String text;
-  final VoidCallback? onRetry;
-  final String retryLabel;
-
-  @override
-  Widget build(BuildContext context) => _PaneMessage(
-    icon: icon,
-    tone: context.appColors.neutral,
-    message: text,
-    actionLabel: retryLabel,
-    onAction: onRetry,
   );
 }
 

@@ -3,14 +3,17 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/format.dart';
-import 'package:qbit_web/main.dart';
 import 'package:qbit_web/models.dart';
-import 'package:qbit_web/screens/plex_screen.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/common.dart';
+import 'package:qbit_web/widgets/password_form.dart';
 
-/// Status, tunables (applied immediately, persisted by the backend),
-/// category → Plex library map, HeBits cookie, maintenance actions.
+/// What a maintenance action reports back.
+typedef _Outcome = ({String text, bool ok});
+
+/// Server status, tunables (applied immediately, persisted by the backend),
+/// category to Plex library map, HeBits cookie, maintenance actions.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -21,11 +24,16 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   AppSettings? _settings;
   Map<String, List<int>> _choices = {};
-  String? _error;
+  ApiException? _error;
   List<String>? _categories;
   List<PlexSection>? _sections;
-  String? _sectionsError;
-  bool _busy = false;
+  String? _mapError;
+
+  /// Label of the maintenance action that is running (one at a time).
+  String? _running;
+
+  /// Changes on their way to the server, shown as if already made.
+  final Map<String, Object> _pending = {};
 
   @override
   void initState() {
@@ -43,145 +51,194 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _settings = AppSettings.fromJson(jsonMap(data['settings']));
         _choices = {
           for (final e in jsonMap(data['choices']).entries)
-            e.key: [for (final v in e.value as List) v as int],
+            e.key: [
+              if (e.value case final List<dynamic> values)
+                for (final v in values)
+                  if (v is int) v,
+            ],
         };
         _error = null;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.unauthorized) unawaited(state.connect());
-      setState(() => _error = e.message);
+      setState(() => _error = e);
     }
   }
 
   Future<void> _loadPlexMapData() async {
     final api = AppScope.read(context).api;
+    setState(() => _mapError = null);
     try {
-      final cats = await api.get('/api/categories');
-      if (mounted) {
-        setState(
-          () => _categories = [
-            for (final c in (cats['categories'] as List)) '$c',
-          ],
-        );
-      }
+      final r = await Future.wait([
+        api.get('/api/categories'),
+        api.get('/api/plex/sections'),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _categories = stringList(r[0]['categories']);
+        _sections = [
+          for (final s in jsonList(r[1]['sections'])) PlexSection.fromJson(s),
+        ];
+      });
     } on ApiException catch (e) {
-      if (mounted) setState(() => _sectionsError = e.message);
-    }
-    try {
-      final secs = await api.get('/api/plex/sections');
-      if (mounted) {
-        setState(() {
-          _sections = [
-            for (final s in jsonList(secs['sections'])) PlexSection.fromJson(s),
-          ];
-          _sectionsError = null;
-        });
-      }
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _sectionsError = e.message);
+      if (mounted) setState(() => _mapError = e.message);
     }
   }
 
-  Future<void> _set(String key, dynamic value) async {
+  /// Saves one setting. [slot] names the control, which shows [shown] until
+  /// the server has answered, and its old value again if that failed.
+  Future<void> _set(
+    String key,
+    Object? value, {
+    required String slot,
+    required Object shown,
+  }) async {
+    final state = AppScope.read(context);
+    setState(() => _pending[slot] = shown);
     final data = await guard(
       context,
-      () => AppScope.read(
-        context,
-      ).api.patch('/api/settings', {'key': key, 'value': value}),
+      () => state.api.patch('/api/settings', {'key': key, 'value': value}),
     );
-    if (data != null && mounted) {
-      setState(
-        () => _settings = AppSettings.fromJson(jsonMap(data['settings'])),
-      );
-      unawaited(AppScope.read(context).refreshStatus());
-    }
+    // user pages are part of the status, so wait for it before letting go
+    if (data != null) await state.refreshStatus();
+    if (!mounted) return;
+    setState(() {
+      if (data != null) {
+        _settings = AppSettings.fromJson(jsonMap(data['settings']));
+      }
+      _pending.remove(slot);
+    });
   }
+
+  T _shown<T extends Object>(String slot, T saved) => switch (_pending[slot]) {
+    final T value => value,
+    _ => saved,
+  };
 
   Future<void> _run(
     String label,
-    Future<String> Function(ApiClient api) fn,
+    Future<_Outcome> Function(ApiClient api) action,
   ) async {
-    setState(() => _busy = true);
-    showSnack(context, '⏳ $label…');
-    final msg = await guard(context, () => fn(AppScope.read(context).api));
+    final state = AppScope.read(context);
+    setState(() => _running = label);
+    final outcome = await guard(context, () => action(state.api));
     if (!mounted) return;
-    setState(() => _busy = false);
-    if (msg != null) showSnack(context, msg);
-    unawaited(AppScope.read(context).refreshStatus());
+    setState(() => _running = null);
+    if (outcome != null) {
+      showSnack(context, outcome.text, error: !outcome.ok);
+    }
+    unawaited(state.refreshStatus());
+  }
+
+  Future<_Outcome> _refreshSnapshot(ApiClient api) async {
+    final r = await api.post('/api/refresh');
+    return (
+      text:
+          'Refreshed: ${r['torrents']} torrents, ${r['completed']} completed.',
+      ok: true,
+    );
+  }
+
+  Future<_Outcome> _checkFavorites(ApiClient api) async {
+    final r = await api.post('/api/favorites/check');
+    final found = jsonList(r['notifications']).length;
+    return (
+      text: switch (found) {
+        0 => 'No new episodes for your favorites.',
+        1 => '1 new notification, see Activity.',
+        _ => '$found new notifications, see Activity.',
+      },
+      ok: true,
+    );
+  }
+
+  Future<_Outcome> _checkCookie(ApiClient api) async {
+    final r = await api.get('/api/cookie');
+    if (r['configured'] != true) {
+      return (text: 'No HeBits cookie yet. Set one below.', ok: false);
+    }
+    return r['valid'] == true
+        ? (text: 'Cookie works, logged in as “${r['user']}”.', ok: true)
+        : (
+            text:
+                'The saved cookie no longer works. Log in to HeBits in a '
+                'browser and update it.',
+            ok: false,
+          );
   }
 
   Future<void> _updateCookie() async {
     final cookie = await promptText(
       context,
-      title: '🍪 HeBits cookie',
-      hint: 'Paste the whole Cookie request header from DevTools → Network → any hebits.net request',
+      title: 'HeBits cookie',
+      hint:
+          'Paste the whole Cookie request header: browser DevTools, Network, '
+          'any hebits.net request',
       multiline: true,
-      confirm: 'Validate & save',
+      confirm: 'Check and save',
     );
-    if (cookie == null) return;
-    await _run('Validating the cookie', (api) async {
+    if (cookie == null || !mounted) return;
+    await _run('Update cookie', (api) async {
       final r = await api.put('/api/cookie', {'cookie': cookie});
-      return '✅ Cookie saved — logged in as “${r['user']}”.';
+      return (text: 'Cookie saved, logged in as “${r['user']}”.', ok: true);
     });
   }
 
-  Future<void> _clearCache() async {
-    await _run('Clearing the server cache', (api) async {
-      final r = await api.post('/api/cache/clear');
-      final cleared = jsonMap(r['cleared']);
-      // the browser keeps its own copy of the posters — drop that too
-      PaintingBinding.instance.imageCache
-        ..clear()
-        ..clearLiveImages();
-      return '🗑 Cache cleared — ${cleared['covers']} posters, '
-          '${fmtSize(_int(cleared['bytes']))}.';
-    });
+  Future<_Outcome> _clearCache(ApiClient api) async {
+    final r = await api.post('/api/cache/clear');
+    final cleared = jsonMap(r['cleared']);
+    // the browser keeps its own copy of the posters: drop that too
+    PaintingBinding.instance.imageCache
+      ..clear()
+      ..clearLiveImages();
+    final bytes = cleared['bytes'];
+    return (
+      text:
+          'Cache cleared: ${cleared['covers']} posters, '
+          '${fmtSize(bytes is num ? bytes : 0)}.',
+      ok: true,
+    );
   }
-
-  static int _int(dynamic v) => v is num ? v.round() : 0;
 
   /// (permission key, title, subtitle) for the user-access switches.
   static const _userPageRows = [
-    ('browse', 'New on HeBits', 'Newest series and movies as poster tiles'),
-    ('search', 'Search', 'Search HeBits and open detail cards'),
-    ('add', 'Add torrents', 'Add releases, magnets and .torrent files'),
+    ('browse', 'Browse', 'Newest series and movies on HeBits'),
+    ('search', 'Search', 'Search HeBits and open detail pages'),
+    ('add', 'Add torrents', 'Add releases, magnet links and .torrent files'),
     ('library', 'Library', 'See and manage everything in qBittorrent'),
     ('favorites', 'Favorites', 'Starred series, auto-add and defaults'),
     ('activity', 'Activity', 'The notification feed'),
-    ('plex', 'Plex', 'Trigger library scans'),
-    ('nas', 'NAS', 'QNAP disk health and storage usage'),
+    ('plex', 'Plex', 'Start library scans'),
+    ('nas', 'NAS', 'Disk health and storage usage'),
   ];
 
-  static String _cacheSubtitle(Status? status) {
-    if (status == null) return '';
+  static String _cacheSubtitle(Status status) {
     final every = status.cacheClearEveryHours;
     final period = every >= 24 && every % 24 == 0
         ? '${(every / 24).round()} d'
         : '${every.toStringAsFixed(0)} h';
-    final parts = <String>[
+    return [
       if (status.cacheMaxBytes > 0) 'limit ${fmtSize(status.cacheMaxBytes)}',
       if (every > 0)
         'cleared every $period'
       else
-        'no automatic clearing (CACHE_CLEAR_HOURS=0)',
+        'never cleared automatically (CACHE_CLEAR_HOURS=0)',
       if (status.cacheClearedAt != null)
         'last cleared ${fmtAgo(status.cacheClearedAt!)}',
-    ];
-    return parts.join(' · ');
+    ].join(' · ');
   }
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     if (!state.settingsUnlocked) return const _LockedView();
-    final status = state.status;
-    final s = _settings;
-    final theme = Theme.of(context);
+    final settings = _settings;
+    final error = _error;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('⚙️ Settings'),
+        title: const Text('Settings'),
         actions: [
           if (state.settingsLocked)
             IconButton(
@@ -194,349 +251,608 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: const Icon(Icons.refresh),
             onPressed: _load,
           ),
+          const SizedBox(width: Space.xs),
         ],
       ),
-      body: s == null
-          ? (_error != null
-                ? EmptyView(
-                    icon: Icons.error_outline,
-                    text: _error!,
-                    onRetry: _load,
-                  )
-                : const Center(child: CircularProgressIndicator()))
-          : Constrained(
-              maxWidth: 760,
-              child: ListView(
-                padding: const EdgeInsets.only(bottom: 32),
-                children: [
-                  const SectionTitle('Status'),
-                  if (status != null)
-                    Card(
-                      margin: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _fact(
-                              '🗄 qBittorrent snapshot',
-                              status.snapshotTorrents == null
-                                  ? 'no snapshot yet'
-                                  : '${status.snapshotTorrents} torrents · updated ${fmtAgo(status.snapshotUpdated!)}',
-                            ),
-                            _fact('⭐ Favorites', '${status.favorites}'),
-                            _fact(
-                              '🧾 Torrents added on record',
-                              '${status.history}',
-                            ),
-                            _fact(
-                              '🔔 Downloads being watched',
-                              '${status.watches}',
-                            ),
-                            _fact(
-                              '📌 Series with a default',
-                              '${status.defaults}',
-                            ),
-                            _fact(
-                              '🍪 HeBits cookie',
-                              status.cookieConfigured
-                                  ? 'configured'
-                                  : '❗ not set',
-                            ),
-                            _fact(
-                              '🎞 Plex',
-                              '${status.plexUrl} · ${status.plexAuth == 'token' ? 'token' : 'LAN no-auth'}',
-                            ),
-                            _fact('⬇️ qBittorrent', status.qbit),
-                            _fact(
-                              '✈️ Telegram bot',
-                              status.telegram
-                                  ? 'configured'
-                                  : 'not configured (web only)',
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                  const SectionTitle('🗂 Server cache'),
-                  ListTile(
-                    leading: const Icon(Icons.image_outlined),
-                    title: Text(
-                      status == null
-                          ? 'Poster cache'
-                          : '${status.cacheCovers} posters · '
-                                '${fmtSize(status.cacheBytes)} on disk',
-                    ),
-                    subtitle: Text(_cacheSubtitle(status)),
-                    trailing: FilledButton.tonalIcon(
-                      icon: const Icon(Icons.delete_sweep_outlined),
-                      label: const Text('Clear cache'),
-                      onPressed: _busy ? null : _clearCache,
-                    ),
-                  ),
-
-                  const SectionTitle('🎛 Tunables'),
-                  _picker(
-                    icon: '🗄',
-                    title: 'qBittorrent refresh',
-                    subtitle: 'Snapshot used for search markers when qBittorrent is unreachable',
-                    key: 'qbit_refresh_hours',
-                    value: s.qbitRefreshHours,
-                    fmt: (v) => '$v h',
-                  ),
-                  _picker(
-                    icon: '⭐',
-                    title: 'Episode check',
-                    subtitle:
-                        'How often favorites are checked for new episodes',
-                    key: 'fav_check_hours',
-                    value: s.favCheckHours,
-                    fmt: (v) => '$v h',
-                  ),
-                  _picker(
-                    icon: '🔔',
-                    title: 'Completion check',
-                    subtitle: 'Polling frequency for watched downloads',
-                    key: 'watch_poll_seconds',
-                    value: s.watchPollSeconds,
-                    fmt: (v) => '$v s',
-                  ),
-                  _picker(
-                    icon: '🐌',
-                    title: 'Stuck-download alert',
-                    subtitle:
-                        'Warn when a watched download is stalled this long',
-                    key: 'stall_alert_hours',
-                    value: s.stallAlertHours,
-                    fmt: (v) => v == 0 ? 'off' : 'after $v h',
-                  ),
-                  SwitchListTile(
-                    secondary: const Text('🎞', style: TextStyle(fontSize: 22)),
-                    title: const Text('Auto-scan Plex after downloads'),
-                    subtitle: Text(
-                      s.autoPlexScan
-                          ? 'On — the mapped library is scanned when a download finishes'
-                          : 'Off — completion pings get a “Scan Plex” button instead',
-                    ),
-                    value: s.autoPlexScan,
-                    onChanged: (v) => _set('auto_plex_scan', v),
-                  ),
-                  ExpansionTile(
-                    leading: const Text(
-                      '📁→🎞',
-                      style: TextStyle(fontSize: 16),
-                    ),
-                    title: const Text('Category → Plex library map'),
-                    subtitle: Text(
-                      s.plexMap.isEmpty
-                          ? 'Unmapped categories scan all libraries'
-                          : '${s.plexMap.length} mapped',
-                    ),
-                    onExpansionChanged: (open) {
-                      if (open && _categories == null) {
-                        unawaited(_loadPlexMapData());
-                      }
+      body: settings == null
+          ? (error == null
+                ? const SkeletonList(maxWidth: 760)
+                : ErrorState(
+                    title: error.title,
+                    message: error.message,
+                    onRetry: () {
+                      setState(() => _error = null);
+                      unawaited(_load());
                     },
-                    children: [
-                      if (_sectionsError != null)
-                        Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text(
-                            '⚠️ $_sectionsError',
-                            style: TextStyle(color: theme.colorScheme.error),
-                          ),
-                        ),
-                      if (_categories == null && _sectionsError == null)
-                        const Padding(
-                          padding: EdgeInsets.all(16),
-                          child: LinearProgressIndicator(),
-                        ),
-                      if (_categories != null && _categories!.isEmpty)
-                        const ListTile(
-                          title: Text(
-                            'No categories defined in qBittorrent yet.',
-                          ),
-                        ),
-                      if (_categories != null && _sections != null)
-                        for (final cat in _categories!)
-                          ListTile(
-                            leading: const Icon(Icons.folder_outlined),
-                            title: Text(cat),
-                            trailing: DropdownButton<String>(
-                              value:
-                                  _sections!.any((x) => x.key == s.plexMap[cat])
-                                  ? s.plexMap[cat]
-                                  : '',
-                              items: [
-                                const DropdownMenuItem(
-                                  value: '',
-                                  child: Text('🌐 all libraries'),
-                                ),
-                                for (final sec in _sections!)
-                                  DropdownMenuItem(
-                                    value: sec.key,
-                                    child: Text(sec.label),
-                                  ),
-                              ],
-                              onChanged: (v) =>
-                                  _set('plex_map', {cat: v == '' ? null : v}),
-                            ),
-                          ),
-                    ],
-                  ),
-
-                  const SectionTitle('👤 User access'),
-                  if (status != null && !status.userLogin)
-                    const ListTile(
-                      leading: Icon(Icons.info_outline),
-                      title: Text('No user login configured'),
-                      subtitle: Text(
-                        'Set USER_PASSWORD next to ADMIN_PASSWORD in the '
-                        "server's .env to give someone a restricted login; "
-                        'the switches below then decide what they see.',
-                      ),
+                  ))
+          : Column(
+              children: [
+                if (error != null) StaleBanner(onRetry: _load),
+                Expanded(
+                  child: ContentWidth(
+                    maxWidth: 760,
+                    padding: const EdgeInsets.fromLTRB(
+                      Space.lg,
+                      0,
+                      Space.lg,
+                      Space.xxl,
                     ),
-                  for (final (page, title, subtitle) in _userPageRows)
-                    SwitchListTile(
-                      title: Text(title),
-                      subtitle: Text(subtitle),
-                      value: status?.userPages[page] ?? false,
-                      onChanged: (v) => _set('user_pages', {page: v}),
-                    ),
-
-                  const SectionTitle('🧰 Maintenance'),
-                  ListTile(
-                    leading: const Icon(Icons.sync),
-                    title: const Text('Refresh qBittorrent list'),
-                    subtitle: const Text('Re-read the torrent snapshot now'),
-                    enabled: !_busy,
-                    onTap: () => _run('Refreshing the qBittorrent list', (
-                      api,
-                    ) async {
-                      final r = await api.post('/api/refresh');
-                      return '✅ Refreshed — ${r['torrents']} torrents, ${r['completed']} completed.';
-                    }),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.new_releases_outlined),
-                    title: const Text('Check favorites for episodes'),
-                    enabled: !_busy,
-                    onTap: () => _run('Checking favorites', (api) async {
-                      final r = await api.post('/api/favorites/check');
-                      final n = (r['notifications'] as List).length;
-                      return n == 0
-                          ? '✅ No new episodes for your favorites.'
-                          : '🆕 $n new-episode notification(s) — see Activity.';
-                    }),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.storage_outlined),
-                    title: const Text('NAS'),
-                    subtitle: const Text(
-                      'QNAP disks and volumes, as reported by the agent',
-                    ),
-                    onTap: () => ShellNav.maybeOf(context)?.goTo('NAS'),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.movie_filter_outlined),
-                    title: const Text('Plex libraries'),
-                    subtitle: const Text('Scan a library, or all of them'),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const PlexScreen(),
-                      ),
+                    builder: (context, padding) => ListView(
+                      padding: padding,
+                      children: _sectionsFor(state, settings),
                     ),
                   ),
-                  ListTile(
-                    leading: const Icon(Icons.cookie_outlined),
-                    title: const Text('Validate HeBits cookie'),
-                    enabled: !_busy,
-                    onTap: () => _run('Validating the HeBits cookie', (
-                      api,
-                    ) async {
-                      final r = await api.get('/api/cookie');
-                      if (r['configured'] != true) {
-                        return '❌ No HeBits cookie configured — update it below.';
-                      }
-                      return r['valid'] == true
-                          ? '✅ Cookie valid — logged in as “${r['user']}”.'
-                          : '❌ The stored cookie no longer works — log in with a browser and update it.';
-                    }),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.edit_note),
-                    title: const Text('Update HeBits cookie'),
-                    subtitle: const Text(
-                      'Paste the Cookie header from your logged-in browser',
-                    ),
-                    enabled: !_busy,
-                    onTap: _updateCookie,
-                  ),
-
-                  const SectionTitle('🔌 Connection'),
-                  ListTile(
-                    leading: const Icon(Icons.dns_outlined),
-                    title: Text(state.api.baseUrl),
-                    subtitle: Text(
-                      '${state.authRequired ? 'Logged in as ${state.role}' : 'No login (ADMIN_PASSWORD empty)'}'
-                      ' · settings lock ${state.settingsLocked ? 'on' : 'off'}',
-                    ),
-                    trailing: TextButton(
-                      onPressed: () async {
-                        await state.logout();
-                      },
-                      child: Text(
-                        state.authRequired ? 'Log out' : 'Change server',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
     );
   }
 
-  Widget _fact(String k, String v) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(flex: 2, child: Text(k)),
-        const SizedBox(width: 12),
-        Expanded(
-          flex: 3,
-          child: Text(
-            v,
-            textAlign: TextAlign.end,
-            style: const TextStyle(fontWeight: FontWeight.w500),
-          ),
-        ),
+  List<Widget> _sectionsFor(AppState state, AppSettings s) {
+    final status = state.status;
+    return [
+      if (status != null) ...[
+        const SectionTitle('Status'),
+        _StatusCard(status),
       ],
-    ),
+
+      const SectionTitle('Automation'),
+      _Group(
+        children: [
+          _picker(
+            icon: Icons.new_releases_outlined,
+            title: 'Look for new episodes',
+            subtitle: 'How often your favorites are checked',
+            key: 'fav_check_hours',
+            value: s.favCheckHours,
+            format: (v) => 'every $v h',
+          ),
+          _picker(
+            icon: Icons.notifications_none,
+            title: 'Watch running downloads',
+            subtitle: 'How soon you hear that a download has finished',
+            key: 'watch_poll_seconds',
+            value: s.watchPollSeconds,
+            format: (v) => 'every $v s',
+          ),
+          _picker(
+            icon: Icons.hourglass_empty,
+            title: 'Stuck-download alert',
+            subtitle: 'Warn when a watched download stands still this long',
+            key: 'stall_alert_hours',
+            value: s.stallAlertHours,
+            format: (v) => v == 0 ? 'off' : 'after $v h',
+          ),
+          _picker(
+            icon: Icons.sync,
+            title: 'qBittorrent snapshot',
+            subtitle:
+                'How often the list behind the “downloaded” marks is saved',
+            key: 'qbit_refresh_hours',
+            value: s.qbitRefreshHours,
+            format: (v) => 'every $v h',
+          ),
+        ],
+      ),
+
+      const SectionTitle('Plex'),
+      _Group(
+        children: [
+          SwitchListTile(
+            secondary: const Icon(Icons.movie_filter_outlined),
+            title: const Text('Auto-scan Plex after downloads'),
+            subtitle: Text(
+              _shown('auto_plex_scan', s.autoPlexScan)
+                  ? 'The matching library is scanned when a download finishes'
+                  : 'Finished downloads offer a “Scan Plex” button instead',
+            ),
+            value: _shown('auto_plex_scan', s.autoPlexScan),
+            onChanged: (v) => _set(
+              'auto_plex_scan',
+              v,
+              slot: 'auto_plex_scan',
+              shown: v,
+            ),
+          ),
+          _plexMap(s),
+        ],
+      ),
+
+      const SectionTitle('HeBits'),
+      _Group(
+        children: [
+          _action(
+            'Check cookie',
+            icon: Icons.verified_user_outlined,
+            subtitle: 'See whether the saved login still works',
+            run: _checkCookie,
+          ),
+          ListTile(
+            leading: const Icon(Icons.cookie_outlined),
+            title: const Text('Update cookie'),
+            subtitle: const Text(
+              'Paste the Cookie header from your logged-in browser',
+            ),
+            trailing: _running == 'Update cookie'
+                ? const _Spinner()
+                : const Icon(Icons.chevron_right),
+            onTap: _running == null ? _updateCookie : null,
+          ),
+        ],
+      ),
+
+      const SectionTitle('User access'),
+      _Group(
+        children: [
+          if (status != null && !status.userLogin)
+            const ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('No user login configured'),
+              subtitle: Text(
+                'Set USER_PASSWORD next to ADMIN_PASSWORD in the '
+                "server's .env to give someone a restricted login; "
+                'the switches below then decide what they see.',
+              ),
+            ),
+          for (final (page, title, subtitle) in _userPageRows)
+            SwitchListTile(
+              title: Text(title),
+              subtitle: Text(subtitle),
+              value: _shown('page:$page', status?.userPages[page] ?? false),
+              onChanged: (v) => _set(
+                'user_pages',
+                {page: v},
+                slot: 'page:$page',
+                shown: v,
+              ),
+            ),
+        ],
+      ),
+
+      const SectionTitle('Maintenance'),
+      _Group(
+        children: [
+          _action(
+            'Refresh qBittorrent list',
+            icon: Icons.sync,
+            subtitle: 'Read the torrent snapshot again now',
+            run: _refreshSnapshot,
+          ),
+          _action(
+            'Check favorites now',
+            icon: Icons.new_releases_outlined,
+            subtitle: 'Look for new episodes without waiting',
+            run: _checkFavorites,
+          ),
+          if (status != null)
+            _ControlRow(
+              icon: Icons.image_outlined,
+              title:
+                  'Poster cache: ${status.cacheCovers} posters, '
+                  '${fmtSize(status.cacheBytes)}',
+              subtitle: _cacheSubtitle(status),
+              control: OutlinedButton(
+                onPressed: _running == null
+                    ? () => _run('Clear cache', _clearCache)
+                    : null,
+                child: _running == 'Clear cache'
+                    ? const _Spinner()
+                    : const Text('Clear cache'),
+              ),
+            ),
+        ],
+      ),
+
+      const SectionTitle('Connection'),
+      _Group(
+        children: [
+          _ControlRow(
+            icon: Icons.dns_outlined,
+            title: state.api.baseUrl,
+            subtitle: [
+              if (state.authRequired)
+                'Logged in as ${state.role}'
+              else
+                'No password (ADMIN_PASSWORD is empty)',
+              if (state.settingsLocked) 'settings protected',
+            ].join(' · '),
+            control: OutlinedButton(
+              onPressed: state.logout,
+              child: Text(state.authRequired ? 'Log out' : 'Change server'),
+            ),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  Widget _action(
+    String label, {
+    required IconData icon,
+    required String subtitle,
+    required Future<_Outcome> Function(ApiClient api) run,
+  }) => ListTile(
+    leading: Icon(icon),
+    title: Text(label),
+    subtitle: Text(subtitle),
+    trailing: _running == label
+        ? const _Spinner()
+        : const Icon(Icons.play_arrow_outlined),
+    onTap: _running == null ? () => _run(label, run) : null,
   );
 
   Widget _picker({
-    required String icon,
+    required IconData icon,
     required String title,
     required String subtitle,
     required String key,
     required int value,
-    required String Function(int) fmt,
+    required String Function(int) format,
   }) {
-    final choices = _choices[key] ?? [value];
-    return ListTile(
-      leading: Text(icon, style: const TextStyle(fontSize: 22)),
-      title: Text(title),
-      subtitle: Text(subtitle),
-      trailing: DropdownButton<int>(
-        value: choices.contains(value) ? value : null,
-        hint: Text(fmt(value)),
-        items: [
-          for (final c in choices)
-            DropdownMenuItem(value: c, child: Text(fmt(c))),
+    final shown = _shown(key, value);
+    // a value set elsewhere (the bot, by hand) may not be among the choices
+    final choices = {...?_choices[key], shown}.toList()..sort();
+    return _ControlRow(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      control: _Dropdown<int>(
+        label: title,
+        value: shown,
+        items: {for (final c in choices) c: format(c)},
+        onChanged: (v) => _set(key, v, slot: key, shown: v),
+      ),
+    );
+  }
+
+  Widget _plexMap(AppSettings s) {
+    final categories = _categories;
+    final sections = _sections;
+    final error = _mapError;
+    return ExpansionTile(
+      shape: const Border(),
+      leading: const Icon(Icons.account_tree_outlined),
+      title: const Text('Libraries by category'),
+      subtitle: Text(
+        s.plexMap.isEmpty
+            ? 'Every category scans all libraries'
+            : '${s.plexMap.length} mapped, the others scan all libraries',
+      ),
+      onExpansionChanged: (open) {
+        if (open && _categories == null) unawaited(_loadPlexMapData());
+      },
+      children: [
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.all(Space.lg),
+            child: Column(
+              children: [
+                FormError(error),
+                const SizedBox(height: Space.sm),
+                TextButton(
+                  onPressed: _loadPlexMapData,
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          )
+        else if (categories == null || sections == null)
+          const Padding(
+            padding: EdgeInsets.all(Space.lg),
+            child: LinearProgressIndicator(semanticsLabel: 'Loading'),
+          )
+        else if (categories.isEmpty)
+          const ListTile(
+            title: Text('No categories defined in qBittorrent yet.'),
+          )
+        else
+          for (final category in categories)
+            _ControlRow(
+              icon: Icons.folder_outlined,
+              title: category,
+              control: _Dropdown<String>(
+                label: 'Plex library for $category',
+                value: _shown(
+                  'map:$category',
+                  sections.any((x) => x.key == s.plexMap[category])
+                      ? s.plexMap[category]!
+                      : '',
+                ),
+                items: {
+                  '': 'All libraries',
+                  for (final section in sections) section.key: section.title,
+                },
+                onChanged: (v) => _set(
+                  'plex_map',
+                  {category: v.isEmpty ? null : v},
+                  slot: 'map:$category',
+                  shown: v,
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+}
+
+/// A card of rows with hairlines between them.
+class _Group extends StatelessWidget {
+  const _Group({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin: EdgeInsets.zero,
+    clipBehavior: Clip.antiAlias,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, child) in children.indexed) ...[
+          if (i > 0) const Divider(),
+          child,
         ],
-        onChanged: (v) => v == null ? null : _set(key, v),
+      ],
+    ),
+  );
+}
+
+/// Like a `ListTile` with a control at its end, which moves below the text
+/// when the row is too narrow (phones, large text).
+class _ControlRow extends StatelessWidget {
+  const _ControlRow({
+    required this.icon,
+    required this.title,
+    required this.control,
+    this.subtitle,
+  });
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Widget control;
+
+  @override
+  Widget build(BuildContext context) {
+    final tile = Theme.of(context).listTileTheme;
+    final text = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: tile.titleTextStyle),
+        if (subtitle != null) Text(subtitle!, style: tile.subtitleTextStyle),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.lg,
+        vertical: Space.md,
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final stacked =
+              box.maxWidth < MediaQuery.textScalerOf(context).scale(300);
+          return Row(
+            crossAxisAlignment: stacked
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
+            children: [
+              Icon(icon, color: tile.iconColor),
+              const SizedBox(width: Space.md), // where ListTile puts its text
+              Expanded(
+                child: stacked
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          text,
+                          const SizedBox(height: Space.sm),
+                          control,
+                        ],
+                      )
+                    : text,
+              ),
+              if (!stacked) ...[const SizedBox(width: Space.lg), control],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Drop-down that looks like the app's other controls.
+class _Dropdown<T extends Object> extends StatelessWidget {
+  const _Dropdown({
+    required this.label,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+
+  /// For screen readers.
+  final String label;
+  final T value;
+  final Map<T, String> items;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      label: label,
+      child: Container(
+        // short choices line up in a column of equal boxes
+        constraints: const BoxConstraints(minWidth: 128),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(Radii.md),
+          border: Border.all(color: theme.colorScheme.outline),
+        ),
+        child: DropdownButtonHideUnderline(
+          // as wide as its longest choice, or as the row allows
+          child: IntrinsicWidth(
+            child: DropdownButton<T>(
+              isExpanded: true,
+              value: value,
+              itemHeight: null, // room for enlarged text
+              borderRadius: BorderRadius.circular(Radii.md),
+              padding: const EdgeInsets.only(left: Space.md, right: Space.sm),
+              style: theme.textTheme.bodyLarge,
+              items: [
+                for (final MapEntry(:key, value: text) in items.entries)
+                  DropdownMenuItem(
+                    value: key,
+                    child: Text(
+                      text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (v) {
+                if (v != null && v != value) onChanged(v);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Spinner extends StatelessWidget {
+  const _Spinner();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox(
+    width: 20,
+    height: 20,
+    child: CircularProgressIndicator(strokeWidth: 2, semanticsLabel: 'Working'),
+  );
+}
+
+/// The server at a glance: what it talks to and what it keeps track of.
+class _StatusCard extends StatelessWidget {
+  const _StatusCard(this.status);
+  final Status status;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final updated = status.snapshotUpdated;
+    final services = [
+      _Fact(Icons.download_outlined, 'qBittorrent', text: status.qbit),
+      _Fact(
+        Icons.movie_filter_outlined,
+        'Plex',
+        text: status.plexUrl.replaceFirst(RegExp('^https?://'), ''),
+      ),
+      _Fact(
+        Icons.cookie_outlined,
+        'HeBits',
+        chip: status.cookieConfigured
+            ? ToneChip('Cookie saved', tone: colors.ok, icon: Icons.check)
+            : ToneChip(
+                'No cookie',
+                tone: colors.warn,
+                icon: Icons.warning_amber,
+              ),
+      ),
+      _Fact(
+        Icons.send_outlined,
+        'Telegram',
+        chip: status.telegram
+            ? ToneChip('Bot is on', tone: colors.ok, icon: Icons.check)
+            : ToneChip('Web only', tone: colors.neutral),
+      ),
+    ];
+    final counts = [
+      _Fact(
+        Icons.sync,
+        'Snapshot',
+        text: status.snapshotTorrents == null
+            ? 'none yet'
+            : '${status.snapshotTorrents} torrents'
+                  '${updated == null ? '' : ', ${fmtAgo(updated)}'}',
+      ),
+      _Fact(Icons.star_border, 'Favorites', text: '${status.favorites}'),
+      _Fact(
+        Icons.bookmark_border,
+        'Series defaults',
+        text: '${status.defaults}',
+      ),
+      _Fact(
+        Icons.notifications_none,
+        'Watched',
+        text: '${status.watches} running, ${status.history} added so far',
+      ),
+    ];
+    Widget column(List<Widget> facts) =>
+        Column(spacing: Space.md, children: facts);
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(Space.lg),
+        child: LayoutBuilder(
+          builder: (context, box) =>
+              box.maxWidth < MediaQuery.textScalerOf(context).scale(600)
+              ? column([...services, ...counts])
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: column(services)),
+                    const SizedBox(width: Space.xl),
+                    Expanded(child: column(counts)),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Fact extends StatelessWidget {
+  const _Fact(this.icon, this.label, {this.text, this.chip});
+  final IconData icon;
+  final String label;
+  final String? text;
+  final Widget? chip;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final name = Text(
+      label,
+      style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+    );
+    final value =
+        chip ??
+        Text(
+          text ?? '',
+          style: theme.textTheme.bodyMedium?.tabular.copyWith(
+            fontWeight: FontWeight.w500,
+          ),
+        );
+    // big text in a narrow card: value below its name
+    final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
+    return MergeSemantics(
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: muted),
+          const SizedBox(width: Space.md),
+          if (stacked)
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [name, value],
+              ),
+            )
+          else ...[
+            Expanded(flex: 2, child: name),
+            const SizedBox(width: Space.md),
+            Expanded(
+              flex: 3,
+              child: Align(alignment: Alignment.centerLeft, child: value),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -563,6 +879,7 @@ class _LockedViewState extends State<_LockedView> {
   }
 
   Future<void> _unlock() async {
+    if (_busy) return;
     final state = AppScope.read(context);
     setState(() {
       _busy = true;
@@ -579,72 +896,49 @@ class _LockedViewState extends State<_LockedView> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('⚙️ Settings')),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Icon(Icons.lock_outline, size: 40),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Settings are locked',
-                      style: Theme.of(context).textTheme.titleLarge,
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Enter the settings password (SETTINGS_PASSWORD in the '
-                      "server's .env). It is asked once per session.",
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: _password,
-                      obscureText: true,
-                      autofocus: true,
-                      onSubmitted: (_) => _unlock(),
-                      decoration: const InputDecoration(
-                        labelText: 'Settings password',
-                        prefixIcon: Icon(Icons.key_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    if (_error != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        _error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 20),
-                    FilledButton.icon(
-                      onPressed: _busy ? null : _unlock,
-                      icon: _busy
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.lock_open),
-                      label: const Text('Unlock'),
-                    ),
-                  ],
-                ),
-              ),
+      appBar: AppBar(title: const Text('Settings')),
+      body: FormCard(
+        children: [
+          Icon(
+            Icons.lock_outline,
+            size: 40,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: Space.md),
+          Text(
+            'Settings are locked',
+            style: theme.textTheme.titleLarge,
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: Space.xs),
+          Text(
+            'Enter the settings password. It is asked once per session.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
-        ),
+          const SizedBox(height: Space.xl),
+          PasswordField(
+            controller: _password,
+            label: 'Settings password',
+            autofocus: true,
+            onSubmitted: _unlock,
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: Space.md),
+            FormError(_error!),
+          ],
+          const SizedBox(height: Space.lg),
+          BusyButton(
+            icon: Icons.lock_open,
+            label: 'Unlock',
+            busy: _busy,
+            onPressed: _unlock,
+          ),
+        ],
       ),
     );
   }
