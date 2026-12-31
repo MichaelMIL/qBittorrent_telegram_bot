@@ -1,10 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/format.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/common.dart';
 
 /// Disk health and storage usage of the QNAP, as reported by the agent that
@@ -171,10 +172,10 @@ class _AgentCard extends StatelessWidget {
     final r = agent.report;
     final sys = r.system;
     final statusColor = !agent.online
-        ? theme.colorScheme.error
+        ? context.appColors.bad.color
         : agent.alerts.isEmpty
-        ? Colors.green
-        : Colors.orange;
+        ? context.appColors.ok.color
+        : context.appColors.warn.color;
     final statusText = !agent.online
         ? 'offline — last report ${agent.receivedAt == null ? 'never' : fmtAgo(agent.receivedAt!)}'
         : agent.alerts.isEmpty
@@ -251,7 +252,7 @@ class _AgentCard extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  _HealthChip(d.health),
+                  HealthChip(d.health),
                   if (d.tempC != null)
                     Text(
                       '${d.tempC} °C',
@@ -282,19 +283,17 @@ class _AgentCard extends StatelessWidget {
                           style: theme.textTheme.titleSmall,
                         ),
                       ),
-                      if (v.status.isNotEmpty) _HealthChip(v.status),
+                      if (v.status.isNotEmpty) HealthChip(v.status),
                     ],
                   ),
                   const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: LinearProgressIndicator(
-                      value: (v.usedPercent ?? 0) / 100,
-                      minHeight: 10,
-                      color: (v.usedPercent ?? 0) >= thresholds.usagePercent
-                          ? theme.colorScheme.error
-                          : null,
-                    ),
+                  AnimatedProgressBar(
+                    value: (v.usedPercent ?? 0) / 100,
+                    height: 10,
+                    label: v.label,
+                    color: (v.usedPercent ?? 0) >= thresholds.usagePercent
+                        ? context.appColors.bad.color
+                        : null,
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -327,7 +326,10 @@ class _AgentCard extends StatelessWidget {
           for (final a in agent.alerts)
             ListTile(
               dense: true,
-              leading: const Icon(Icons.warning_amber, color: Colors.orange),
+              leading: Icon(
+                Icons.warning_amber,
+                color: context.appColors.warn.color,
+              ),
               title: Text(a.replaceAll(':', ' ')),
             ),
         ],
@@ -344,38 +346,4 @@ class _AgentCard extends StatelessWidget {
       Text(v, style: const TextStyle(fontWeight: FontWeight.w600)),
     ],
   );
-}
-
-/// Green for good/ready, orange otherwise.
-class _HealthChip extends StatelessWidget {
-  const _HealthChip(this.value);
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final good = const {
-      'good',
-      'ok',
-      'normal',
-      'healthy',
-      'ready',
-    }.contains(value.toLowerCase());
-    final color = value.isEmpty
-        ? Theme.of(context).colorScheme.outline
-        : good
-        ? Colors.green
-        : Colors.orange;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color),
-      ),
-      child: Text(
-        value.isEmpty ? 'unknown' : value,
-        style: TextStyle(color: color, fontSize: 12),
-      ),
-    );
-  }
 }

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:qbit_web/screens/activity_screen.dart';
 import 'package:qbit_web/screens/browse_screen.dart';
@@ -12,6 +12,7 @@ import 'package:qbit_web/screens/search_screen.dart';
 import 'package:qbit_web/screens/settings_screen.dart';
 import 'package:qbit_web/screens/torrents_screen.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
 
 void main() {
   final state = AppState();
@@ -24,12 +25,11 @@ class QbitApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFF3F51B5);
     return MaterialApp(
       title: 'Torrent butler',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
-      darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
       home: const _Root(),
     );
   }
@@ -42,11 +42,42 @@ class _Root extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     if (!state.ready) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const _Splash();
     }
     if (!state.connected) return const ConnectScreen();
     return const Shell();
   }
+}
+
+/// Continues the HTML splash of web/index.html until the first API answer, so
+/// start-up is one steady picture. Keep the two in step.
+class _Splash extends StatelessWidget {
+  const _Splash();
+
+  @override
+  Widget build(BuildContext context) => const Scaffold(
+    body: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Image(
+            image: AssetImage('assets/logo.png'),
+            width: 80,
+            height: 80,
+            excludeFromSemantics: true,
+          ),
+          SizedBox(height: Space.xl),
+          SizedBox(
+            width: 120,
+            child: LinearProgressIndicator(
+              minHeight: 4,
+              semanticsLabel: 'Loading',
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _Destination {
@@ -148,7 +179,7 @@ class _ShellState extends State<Shell> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 840;
+    final wide = MediaQuery.sizeOf(context).width >= Breakpoints.medium;
     final state = AppScope.of(context);
     final unread = state.status?.unreadEvents ?? 0;
     // user logins only get the pages the admin enabled

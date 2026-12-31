@@ -1,5 +1,7 @@
 // Formatting helpers mirroring qbit_bot/utils.py so both UIs read the same.
 
+import 'package:qbit_web/torrent_state.dart';
+
 String fmtSize(num n) {
   var v = n.toDouble();
   for (final unit in const ['B', 'KiB', 'MiB', 'GiB', 'TiB']) {
@@ -43,51 +45,6 @@ String fmtDateTime(DateTime t) {
   return sameDay ? time : '${two(t.day)}/${two(t.month)} $time';
 }
 
-const stateEmoji = <String, String>{
-  'downloading': '⬇️',
-  'forcedDL': '⬇️',
-  'metaDL': '🔍',
-  'allocating': '⏳',
-  'uploading': '🌱',
-  'forcedUP': '🌱',
-  'stalledUP': '✅',
-  'stalledDL': '🐌',
-  'pausedDL': '⏸',
-  'stoppedDL': '⏸',
-  'pausedUP': '☑️',
-  'stoppedUP': '☑️',
-  'queuedDL': '🕐',
-  'queuedUP': '🕐',
-  'checkingDL': '🔬',
-  'checkingUP': '🔬',
-  'checkingResumeData': '🔬',
-  'error': '❌',
-  'missingFiles': '❌',
-  'moving': '📦',
-};
-
-const stateLabel = <String, String>{
-  'downloading': 'Downloading',
-  'forcedDL': 'Downloading (forced)',
-  'metaDL': 'Fetching metadata',
-  'allocating': 'Allocating',
-  'uploading': 'Seeding',
-  'forcedUP': 'Seeding (forced)',
-  'stalledUP': 'Complete',
-  'stalledDL': 'Stalled',
-  'pausedDL': 'Paused',
-  'stoppedDL': 'Stopped',
-  'pausedUP': 'Paused (complete)',
-  'stoppedUP': 'Stopped (complete)',
-  'queuedDL': 'Queued',
-  'queuedUP': 'Queued (seeding)',
-  'checkingDL': 'Checking',
-  'checkingUP': 'Checking',
-  'checkingResumeData': 'Checking resume data',
-  'error': 'Error',
-  'missingFiles': 'Missing files',
-  'moving': 'Moving files',
-};
-
-String stateIcon(String state) => stateEmoji[state] ?? '❓';
-String stateName(String state) => stateLabel[state] ?? state;
+/// Human label of a qBittorrent state; see torrent_state.dart for its icon and
+/// colour group.
+String stateName(String state) => TorrentStateInfo.of(state).label;

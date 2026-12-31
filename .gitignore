@@ -24,3 +24,4 @@ android/key.properties
 *.p12
 *.p8
 *.mobileprovision
+.claude/worktrees/

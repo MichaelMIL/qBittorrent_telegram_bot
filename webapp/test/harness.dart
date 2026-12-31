@@ -2,8 +2,8 @@
 // `FakeServer`, an in-process HTTP server, so there is no DI seam to fake.
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/main.dart';
 import 'package:qbit_web/state.dart';
 import 'package:shared_preferences/shared_preferences.dart';

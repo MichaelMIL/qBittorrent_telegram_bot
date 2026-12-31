@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/format.dart';
 import 'package:qbit_web/main.dart';
@@ -283,25 +283,13 @@ class TorrentRow extends StatelessWidget {
       if (!t.done && t.dlspeed > 0) 'ETA ${fmtEta(t.eta)}',
     ].join(' · ');
     return ListTile(
-      leading: Text(stateIcon(t.state), style: const TextStyle(fontSize: 22)),
+      leading: StateBadge(t.state),
       title: Text(t.name, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(height: 4),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: t.progress,
-              minHeight: 6,
-              color: t.done
-                  ? Colors.green
-                  : t.paused
-                  ? theme.colorScheme.outline
-                  : null,
-              backgroundColor: theme.colorScheme.surfaceContainerHighest,
-            ),
-          ),
+          AnimatedProgressBar.torrent(state: t.state, value: t.progress),
           const SizedBox(height: 4),
           Text(line, style: theme.textTheme.bodySmall),
           if (t.category.isNotEmpty || t.tags.isNotEmpty)

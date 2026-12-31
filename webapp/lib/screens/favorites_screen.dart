@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/screens/activity_screen.dart';
@@ -251,8 +251,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
           : items.isEmpty
           ? const EmptyView(
               icon: Icons.star_border,
-              text:
-                  'No favorites yet.\nOpen a series from a search and tap ⭐ Add to favorites.',
+              text: 'No favorites yet.\nOpen a series from a search and tap ⭐ Add to favorites.',
             )
           : RefreshIndicator(
               onRefresh: _load,

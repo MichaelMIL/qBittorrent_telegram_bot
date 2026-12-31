@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/state.dart';

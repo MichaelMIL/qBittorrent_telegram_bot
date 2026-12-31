@@ -1,11 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/format.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/state.dart';
+import 'package:qbit_web/theme.dart';
 import 'package:qbit_web/widgets/add_flow.dart';
 import 'package:qbit_web/widgets/common.dart';
 
@@ -179,9 +180,7 @@ class _TorrentScreenState extends State<TorrentScreen> {
             child: const Text('🗑 Remove torrent only'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
+            style: dangerButtonStyle(ctx),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('💥 Remove + delete files'),
           ),
@@ -236,10 +235,7 @@ class _TorrentScreenState extends State<TorrentScreen> {
                 children: [
                   Row(
                     children: [
-                      Text(
-                        stateIcon(t.state),
-                        style: const TextStyle(fontSize: 28),
-                      ),
+                      StateBadge(t.state),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
@@ -250,13 +246,10 @@ class _TorrentScreenState extends State<TorrentScreen> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: LinearProgressIndicator(
-                      value: t.progress,
-                      minHeight: 12,
-                      color: t.done ? Colors.green : null,
-                    ),
+                  AnimatedProgressBar.torrent(
+                    state: t.state,
+                    value: t.progress,
+                    height: 10,
                   ),
                   const SizedBox(height: 6),
                   Text(

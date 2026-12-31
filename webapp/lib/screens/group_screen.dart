@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/format.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/state.dart';
@@ -270,8 +270,10 @@ class ReleaseRow extends StatelessWidget {
       if (t.episode.isNotEmpty) t.episode,
       if (t.resolution.isNotEmpty)
         t.resolution
+      else if (t.container.isNotEmpty)
+        t.container
       else
-        t.container.isNotEmpty ? t.container : '?',
+        '?',
       if (t.codec.isNotEmpty) t.codec,
       fmtSize(t.size),
     ].join(' · ');

@@ -2,8 +2,8 @@
 // infinite scroll (including the stale-response guard), refresh, genre
 // filter, per-category and per-tab state, error/empty states and the
 // tile → detail round trip.
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/screens/browse_screen.dart';
 import 'package:qbit_web/state.dart';
 

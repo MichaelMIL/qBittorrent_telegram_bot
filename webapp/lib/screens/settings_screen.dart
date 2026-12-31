@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/format.dart';
 import 'package:qbit_web/main.dart';
@@ -115,8 +115,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final cookie = await promptText(
       context,
       title: '🍪 HeBits cookie',
-      hint:
-          'Paste the whole Cookie request header from DevTools → Network → any hebits.net request',
+      hint: 'Paste the whole Cookie request header from DevTools → Network → any hebits.net request',
       multiline: true,
       confirm: 'Validate & save',
     );
@@ -281,8 +280,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _picker(
                     icon: '🗄',
                     title: 'qBittorrent refresh',
-                    subtitle:
-                        'Snapshot used for search markers when qBittorrent is unreachable',
+                    subtitle: 'Snapshot used for search markers when qBittorrent is unreachable',
                     key: 'qbit_refresh_hours',
                     value: s.qbitRefreshHours,
                     fmt: (v) => '$v h',

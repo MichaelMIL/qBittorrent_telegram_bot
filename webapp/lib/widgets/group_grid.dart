@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qbit_web/models.dart';
 import 'package:qbit_web/screens/group_screen.dart';
 import 'package:qbit_web/widgets/common.dart';
@@ -43,12 +43,7 @@ class GroupGrid extends StatelessWidget {
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
           sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 190,
-              mainAxisExtent: 320,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-            ),
+            gridDelegate: posterGridDelegate,
             delegate: SliverChildBuilderDelegate(
               (ctx, i) => GroupTile(
                 group: items[i],
