@@ -111,8 +111,8 @@ qbit_web/
   server.py            app factory; runs inside the bot's loop or standalone
 tests/                 backend tests against a fake qBittorrent 4.6 / 5.1 / 5.3
                        (pip install pytest httpx && python -m pytest tests)
-webapp/                Flutter web app (lib/, test/; build with flutter build web,
-                       needs Flutter 3.47 or newer)
+webapp/                Flutter web app (lib/, test/); CI builds and releases it
+update_web.py          downloads the latest built web app into webapp/build/web
 data/                  runtime state (git-ignored): history.json,
                        favorites.json, qbit_cache.json, bot_settings.json,
                        watch.json, series_defaults.json, notified.json,
@@ -191,14 +191,20 @@ one:
 ### 6. Web app (optional)
 
 The backend serves the Flutter build itself, so it's one process. The built
-bundle (`webapp/build/web`, minus CanvasKit which loads from Google's CDN) is
-committed, so a host without Flutter just needs `git pull`. Rebuild it on the
-machine that has Flutter whenever `webapp/` changes, and commit the result:
+bundle is not in the repository: GitHub Actions builds it on every push to
+`main` and publishes it as a release (`build-<n>`, with `web.tar.gz`
+attached). A host without Flutter downloads it into `webapp/build/web`:
 
 ```bash
-# on the dev machine, after changing webapp/
-cd webapp && flutter build web && cd .. && git add webapp/build/web && git commit -m "Rebuild web app"
+git pull && python update_web.py      # newest release
+python update_web.py --tag build-12   # or a specific one, to roll back
+```
 
+The bundle includes CanvasKit, so the app starts without internet access. On a
+machine with Flutter (3.47 or newer) you can build it yourself instead:
+`cd webapp && flutter build web`.
+
+```bash
 # .env: set the admin password — without one, anyone on your network can
 # control qBittorrent through the app; USER_PASSWORD is optional
 ADMIN_PASSWORD=something-long

@@ -1,0 +1,84 @@
+name: CI
+
+# Tests on every push and pull request. On main, the built web app is also
+# published as a release (build-<n>) with web.tar.gz attached; a host fetches
+# the newest one with `python update_web.py`.
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: "3.50.4"
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt pytest httpx
+      - run: python -m pytest tests -q
+
+  web:
+    name: Web app (analyze, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: webapp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      # CanvasKit is bundled (no CDN), so the app starts without internet.
+      - run: flutter build web --no-web-resources-cdn
+      - name: Stamp and pack the bundle
+        run: |
+          printf '{"commit":"%s","build":%s,"built":"%s"}\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            > build/web/build.json
+          tar -C build/web -czf "$RUNNER_TEMP/web.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: ${{ runner.temp }}/web.tar.gz
+          retention-days: 14
+
+  release:
+    name: Publish release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+      - name: Create release build-${{ github.run_number }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "build-$GITHUB_RUN_NUMBER" web.tar.gz \
+            --target "$GITHUB_SHA" \
+            --title "Build $GITHUB_RUN_NUMBER (${GITHUB_SHA::7})" \
+            --generate-notes \
+            --latest

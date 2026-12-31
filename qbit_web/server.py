@@ -55,9 +55,10 @@ def create_app(run_jobs: bool) -> FastAPI:
         async def no_build():
             return (
                 "<h2>qBittorrent web API is running</h2>"
-                "<p>The Flutter app isn't built yet. Run "
-                "<code>cd webapp && flutter build web</code> and reload, or use "
-                "<code>flutter run -d chrome</code> for development.</p>"
+                "<p>The web app isn't installed yet. Run "
+                "<code>python update_web.py</code> to download the latest build and "
+                "restart, or build it yourself with "
+                "<code>cd webapp && flutter build web</code>.</p>"
                 '<p>API docs: <a href="/api/docs">/api/docs</a></p>'
             )
 
