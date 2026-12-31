@@ -126,6 +126,34 @@
       }, { once: true });
     })();
   </script>
+  <script>
+    // iOS zooms the page when a text field with text under 16px gets focus,
+    // and stays zoomed: the app is then wider and taller than the screen, so
+    // the right edge and the bottom bar are cut off (worst from a Home Screen
+    // icon, where there is no way to zoom back out). The engine writes its own
+    // viewport tag with maximum-scale=5; on iOS cap it at 1, which stops that
+    // automatic zoom. Pinch-zoom is unaffected: iOS ignores the cap for it.
+    (function () {
+      var ios = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (!ios) return;
+      function pin() {
+        var tags = document.querySelectorAll('meta[name="viewport"]');
+        for (var i = 0; i < tags.length; i++) {
+          var content = tags[i].getAttribute('content') || '';
+          var pinned = /maximum-scale=/.test(content)
+              ? content.replace(/maximum-scale=[\d.]+/, 'maximum-scale=1.0')
+              : content + ', maximum-scale=1.0';
+          if (pinned !== content) tags[i].setAttribute('content', pinned);
+        }
+      }
+      pin();
+      // the engine adds and may rewrite its tag later
+      new MutationObserver(pin).observe(document.head, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ['content'],
+      });
+    })();
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader
