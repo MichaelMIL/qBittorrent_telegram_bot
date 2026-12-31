@@ -7,8 +7,10 @@ release as web.tar.gz. Run this after `git pull` (no Flutter needed):
     python update_web.py                 # newest release
     python update_web.py --tag build-12  # a specific one (to roll back)
 
-Standard library only.
+Standard library only; runs on Python 3.8 and newer.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
