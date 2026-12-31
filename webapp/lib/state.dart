@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:qbit_web/api/client.dart';
 import 'package:qbit_web/models.dart';
+import 'package:qbit_web/torrent_toggles.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Connection + session state shared by every screen, plus a light poll of
@@ -11,13 +13,33 @@ class AppState extends ChangeNotifier {
   AppState() : api = ApiClient(baseUrl: _defaultBaseUrl());
 
   final ApiClient api;
+
+  /// Pause/resume requests the library and detail screens show optimistically.
+  late final TorrentToggles toggles = TorrentToggles(api);
   bool ready = false; // prefs loaded, first /api/auth attempt done
   bool authRequired = false;
   bool settingsLocked = false; // server has SETTINGS_PASSWORD set
   bool connected = false; // server reachable and (if needed) logged in
   String? connectError;
   Status? status;
+  Json _statusJson = const {};
+  String _statusText = ''; // last answer, to skip no-op rebuilds
+  int _statusSeq = 0; // stale-response guard, also bumped by local changes
   Timer? _poll;
+  AppLifecycleListener? _lifecycle;
+  bool _foreground = true;
+
+  int _favoritesRevision = 0;
+
+  /// Grows every time a series is starred or unstarred anywhere in the app, so
+  /// the Favorites screen knows its list is out of date.
+  int get favoritesRevision => _favoritesRevision;
+
+  /// Call after starring/unstarring a series; see [favoritesRevision].
+  void bumpFavorites() {
+    _favoritesRevision++;
+    notifyListeners();
+  }
 
   /// Same origin as the page — the backend serves the build itself. Under
   /// `flutter run` (a dev server on another port) this is overridden by the
@@ -29,6 +51,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    _lifecycle = AppLifecycleListener(
+      onHide: () => _foreground = false,
+      onShow: () {
+        _foreground = true;
+        unawaited(refreshStatus());
+      },
+    );
     final prefs = await SharedPreferences.getInstance();
     api.baseUrl = prefs.getString('baseUrl') ?? api.baseUrl;
     api.token = prefs.getString('token') ?? '';
@@ -51,7 +80,7 @@ class AppState extends ChangeNotifier {
       if (!settingsLocked) api.settingsToken = '';
       if (!authRequired) api.token = '';
       // /api/status also validates the token
-      status = Status.fromJson(await api.get('/api/status'));
+      _setStatus(await api.get('/api/status'));
       connected = true;
     } on ApiException catch (e) {
       connected = false;
@@ -100,6 +129,7 @@ class AppState extends ChangeNotifier {
   }
 
   void lockSettings() {
+    settingsLocked = true;
     api.settingsToken = '';
     notifyListeners();
   }
@@ -113,12 +143,26 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Returns whether anything changed.
+  bool _setStatus(Json json) {
+    _statusSeq++; // whatever is still under way is older than this
+    final encoded = jsonEncode(json);
+    if (status != null && encoded == _statusText) return false;
+    _statusText = encoded;
+    _statusJson = json;
+    status = Status.fromJson(json);
+    return true;
+  }
+
   Future<void> refreshStatus() async {
     if (!connected) return;
+    final token = ++_statusSeq;
     try {
-      status = Status.fromJson(await api.get('/api/status'));
-      notifyListeners();
+      final json = await api.get('/api/status');
+      if (token != _statusSeq || !connected) return;
+      if (_setStatus(json)) notifyListeners();
     } on ApiException catch (e) {
+      if (token != _statusSeq) return;
       if (e.unauthorized) {
         connected = false;
         api.token = '';
@@ -128,27 +172,45 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Takes over [settings], as answered by the request that saved them, into
+  /// the status other screens go by. [userPages] when that is what was saved.
+  void applySettings(Json settings, {Json? userPages}) {
+    if (status == null) return;
+    final json = {
+      ..._statusJson,
+      'settings': settings,
+      'user_pages': ?userPages,
+    };
+    if (_setStatus(json)) notifyListeners();
+  }
+
+  /// What a failed background load says about the session: every screen's
+  /// `_load` reports its error here (user actions go through `guard`).
+  void onLoadError(ApiException e) {
+    if (e.unauthorized) unawaited(connect());
+    if (e.settingsLocked) lockSettings();
+    // the admin changed what this login may open: update the navigation
+    if (e.forbidden) unawaited(refreshStatus());
+  }
+
   void _schedulePoll() {
     _poll?.cancel();
     if (connected) {
       _poll = Timer.periodic(
         const Duration(seconds: 30),
-        (_) => refreshStatus(),
+        (_) {
+          // a hidden browser tab has nobody to show the badge to
+          if (_foreground) unawaited(refreshStatus());
+        },
       );
-    }
-  }
-
-  /// Signal that something changed the badge count (events read, etc.).
-  void bumpUnread(int unread) {
-    final s = status;
-    if (s != null && s.unreadEvents != unread) {
-      unawaited(refreshStatus());
     }
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    _lifecycle?.dispose();
+    toggles.dispose();
     api.close();
     super.dispose();
   }

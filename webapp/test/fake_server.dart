@@ -61,8 +61,54 @@ class FakeServer {
   /// Per-'cat/page' server-side delay, to make response races deterministic.
   final Map<String, Duration> browseDelay = {};
 
+  // ---- /api/torrents knobs ---------------------------------------------
+  /// Non-200 makes GET /api/torrents fail with [torrentsDetail].
+  int torrentsStatus = 200;
+  String torrentsDetail =
+      "Can't reach qBittorrent. Is the Web UI enabled and the host reachable?";
+
+  /// Server-side delay of GET /api/torrents by its `tag` ('' = unfiltered).
+  final Map<String, Duration> torrentsDelay = {};
+
+  /// Non-200 makes pause and resume fail with [toggleDetail].
+  int toggleStatus = 200;
+  String toggleDetail = 'qBittorrent error: Conflict';
+
+  /// Server-side delay of pause and resume.
+  Duration toggleDelay = Duration.zero;
+
+  /// Whether pause and resume change what later answers say (a real server's
+  /// torrents do, a moment later).
+  bool toggleApplies = true;
+
+  /// How often [call] ('GET /api/torrents') was made.
+  int count(String call) => calls.where((c) => c == call).length;
+
   /// gids passed to POST /api/favorites.
   final List<String> favAdded = [];
+
+  /// Favorites starred during the test, on top of the built-in one.
+  final List<Map<String, dynamic>> starred = [];
+
+  // ---- knobs for any endpoint, by 'METHOD /path' ------------------------
+  /// Calls that fail with a 502 and [failDetail].
+  final Set<String> failing = {};
+  String failDetail = 'Something is down.';
+
+  /// Server-side delay before a call is handled.
+  final Map<String, Duration> delays = {};
+
+  /// Canned answers instead of the built-in ones.
+  final Map<String, Object> answers = {};
+
+  /// The last JSON body of each call that had one.
+  final Map<String, Map<String, dynamic>> bodies = {};
+
+  /// Server-side delay of GET /api/search by its `q`.
+  final Map<String, Duration> searchDelay = {};
+
+  /// 'q/cat/page' of each search request.
+  final List<String> searches = [];
 
   Map<String, dynamic>? seriesDefault = {
     'name': 'Fauda (2015)',
@@ -92,6 +138,7 @@ class FakeServer {
     final json = isJson
         ? jsonDecode(body) as Map<String, dynamic>
         : <String, dynamic>{};
+    if (isJson) bodies['$method $path'] = json;
 
     Future<void> send(Object data, {int status = 200}) async {
       req.response.statusCode = status;
@@ -142,9 +189,35 @@ class FakeServer {
       }
     }
 
+    final toggled = RegExp(
+      r'^/api/torrents/(\w+)/(pause|resume)$',
+    ).firstMatch(path);
+    if (method == 'POST' && toggled != null) {
+      if (toggleDelay > Duration.zero) await Future<void>.delayed(toggleDelay);
+      if (toggleStatus != 200) {
+        return send({'detail': toggleDetail}, status: toggleStatus);
+      }
+      final t = torrents.firstWhere((t) => t['hash'] == toggled[1]);
+      final done = t['progress'] == 1.0;
+      if (toggleApplies) {
+        t['state'] = toggled[2] == 'pause'
+            ? (done ? 'stoppedUP' : 'stoppedDL')
+            : (done ? 'stalledUP' : 'downloading');
+      }
+      return send({'ok': true});
+    }
+
     final unlocked =
         !settingsLocked ||
         req.headers.value('x-settings-token') == settingsToken;
+
+    final call = '$method $path';
+    final wait = delays[call];
+    if (wait != null) await Future<void>.delayed(wait);
+    if (failing.contains(call)) {
+      return send({'detail': failDetail}, status: 502);
+    }
+    if (answers[call] case final answer?) return send(answer);
 
     switch ((method, path)) {
       case ('POST', '/api/settings/unlock'):
@@ -216,6 +289,10 @@ class FakeServer {
         settings[json['key'] as String] = json['value'];
         return send({'settings': settings});
       case ('GET', '/api/search'):
+        final search = req.uri.queryParameters;
+        searches.add('${search['q']}/${search['cat']}/${search['page']}');
+        final slow = searchDelay[search['q']];
+        if (slow != null) await Future<void>.delayed(slow);
         return send({
           'query': req.uri.queryParameters['q'],
           'cat': 'a',
@@ -248,12 +325,23 @@ class FakeServer {
       case ('GET', '/api/group'):
         return send(fauda);
       case ('GET', '/api/torrents'):
-        return send({'torrents': torrents});
+        final tag = req.uri.queryParameters['tag'] ?? '';
+        final category = req.uri.queryParameters['category'] ?? '';
+        final delay = torrentsDelay[tag];
+        if (delay != null) await Future<void>.delayed(delay);
+        if (torrentsStatus != 200) {
+          return send({'detail': torrentsDetail}, status: torrentsStatus);
+        }
+        return send({
+          'torrents': [
+            for (final t in torrents)
+              if ((tag.isEmpty || (t['tags']! as List).contains(tag)) &&
+                  (category.isEmpty || t['category'] == category))
+                t,
+          ],
+        });
       case ('GET', '/api/torrents/aaa'):
         return send(torrents[0]);
-      case ('POST', '/api/torrents/aaa/pause'):
-      case ('POST', '/api/torrents/aaa/resume'):
-        return send({'ok': true});
       case ('POST', '/api/torrents/aaa/tags'):
         return send(torrents[0]);
       case ('DELETE', '/api/torrents/aaa'):
@@ -284,10 +372,12 @@ class FakeServer {
                   ? null
                   : '🏷 michael + 📁 tv + 📐 1080p',
             },
+            ...starred,
           ],
         });
       case ('POST', '/api/favorites'):
         favAdded.add('${json['gid']}');
+        starred.add({...json, 'auto': false, 'default': null});
         return send({'gid': json['gid'], 'name': json['name'], 'auto': false});
       case ('PATCH', '/api/favorites/1234'):
         favAuto = json['auto'] == true;

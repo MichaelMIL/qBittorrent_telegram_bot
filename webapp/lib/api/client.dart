@@ -13,8 +13,26 @@ class ApiException implements Exception {
 
   bool get unauthorized => status == 401;
 
-  /// Settings are locked (403): the settings token is missing or stale.
-  bool get settingsLocked => status == 403;
+  /// Settings are locked: the settings token is missing or stale. The server
+  /// answers 403 for three things (locked settings, a page the user login may
+  /// not open, admin-only endpoints) and only the text tells them apart.
+  bool get settingsLocked =>
+      status == 403 && message.toLowerCase().contains('settings are locked');
+
+  /// This login may not use the endpoint (page disabled, or admin only).
+  bool get forbidden => status == 403 && !settingsLocked;
+
+  /// Short headline for a full-pane error; [message] has the details.
+  String get title => switch (status) {
+    0 => "Can't reach the server",
+    403 => settingsLocked ? 'Settings are locked' : 'Not available',
+    404 => 'Not found',
+    502 when message.startsWith('qBittorrent') =>
+      'qBittorrent reported a problem',
+    503 when message.contains('login failed') => 'qBittorrent login failed',
+    503 when message.contains('qBittorrent') => 'qBittorrent is not reachable',
+    _ => "Couldn't load this",
+  };
 
   @override
   String toString() => message;
@@ -129,14 +147,26 @@ class ApiClient {
       final detail = map?['detail'];
       throw ApiException(
         res.statusCode,
-        detail is String
-            ? detail
-            : detail == null
-            ? 'HTTP ${res.statusCode}'
-            : jsonEncode(detail),
+        _detailText(detail) ??
+            (res.statusCode >= 500
+                ? 'The server ran into a problem (HTTP ${res.statusCode}).'
+                : 'The server refused the request (HTTP ${res.statusCode}).'),
       );
     }
     // every endpoint answers with an object; anything else is wrapped
     return map ?? {'data': data};
+  }
+
+  /// FastAPI's `detail`: a sentence, or a list of validation problems.
+  static String? _detailText(Object? detail) {
+    if (detail is String && detail.trim().isNotEmpty) return detail;
+    if (detail is List) {
+      final problems = [
+        for (final d in detail)
+          if (d is Map && d['msg'] != null) '${d['msg']}',
+      ];
+      if (problems.isNotEmpty) return problems.join('; ');
+    }
+    return null;
   }
 }

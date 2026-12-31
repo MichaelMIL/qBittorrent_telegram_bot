@@ -109,7 +109,10 @@ qbit_bot/
 qbit_web/
   api.py               FastAPI JSON API over the qbit_bot services
   server.py            app factory; runs inside the bot's loop or standalone
-webapp/                Flutter web app (lib/, test/; build with flutter build web)
+tests/                 backend tests against a fake qBittorrent 4.6 / 5.1 / 5.3
+                       (pip install pytest httpx && python -m pytest tests)
+webapp/                Flutter web app (lib/, test/); CI builds and releases it
+update_web.py          downloads the latest built web app into webapp/build/web
 data/                  runtime state (git-ignored): history.json,
                        favorites.json, qbit_cache.json, bot_settings.json,
                        watch.json, series_defaults.json, notified.json,
@@ -148,6 +151,11 @@ python bot.py
 
 The bot refuses to start with an empty `ALLOWED_USER_IDS`.
 
+Works with qBittorrent 4.6 through 5.3. When you update qBittorrent, run
+`pip install -U -r requirements.txt` and restart the bot: qBittorrent 5.2
+changed its login, and `qbittorrent-api` releases older than 2025.11 can't sign
+in to it at all.
+
 ### 4. HeBits session cookie (for search)
 
 HeBits' login page has a captcha, so the bot authenticates with your browser
@@ -183,14 +191,20 @@ one:
 ### 6. Web app (optional)
 
 The backend serves the Flutter build itself, so it's one process. The built
-bundle (`webapp/build/web`, minus CanvasKit which loads from Google's CDN) is
-committed, so a host without Flutter just needs `git pull`. Rebuild it on the
-machine that has Flutter whenever `webapp/` changes, and commit the result:
+bundle is not in the repository: GitHub Actions builds it on every push to
+`main` and publishes it as a release (`build-<n>`, with `web.tar.gz`
+attached). A host without Flutter downloads it into `webapp/build/web`:
 
 ```bash
-# on the dev machine, after changing webapp/
-cd webapp && flutter build web && cd .. && git add webapp/build/web && git commit -m "Rebuild web app"
+git pull && python update_web.py      # newest release
+python update_web.py --tag build-12   # or a specific one, to roll back
+```
 
+The bundle includes CanvasKit, so the app starts without internet access. On a
+machine with Flutter (3.47 or newer) you can build it yourself instead:
+`cd webapp && flutter build web`.
+
+```bash
 # .env: set the admin password — without one, anyone on your network can
 # control qBittorrent through the app; USER_PASSWORD is optional
 ADMIN_PASSWORD=something-long

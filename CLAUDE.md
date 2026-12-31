@@ -5,7 +5,9 @@ Two front ends over one Python backend:
 - `qbit_bot/` — the Telegram bot (python-telegram-bot). `bot.py` starts it
   **and** the web server.
 - `qbit_web/` — FastAPI JSON API (`/api/…`, docs at `/api/docs`) over the same
-  `qbit_bot` services; also serves the Flutter build from `webapp/build/web`.
+  `qbit_bot` services; also serves the Flutter build from `webapp/build/web`
+  (not committed: CI in `.github/workflows/ci.yml` builds it and publishes a
+  release per push to `main`; `update_web.py` downloads it).
   `web.py` runs it without Telegram.
 - `webapp/` — the Flutter web app (package `qbit_web`). **All Flutter work
   happens in `webapp/`**: run `flutter analyze`, `flutter test`, and

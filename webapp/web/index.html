@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -26,13 +26,106 @@
   <meta name="apple-mobile-web-app-title" content="Torrent butler">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
+  <!-- Browser chrome; the surface colours of lib/theme/colors.dart. -->
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#10131C" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F7F8FC" media="(prefers-color-scheme: light)">
+
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
   <title>Torrent butler</title>
   <link rel="manifest" href="manifest.json">
+
+  <!--
+    Splash shown until Flutter's first frame. Matches _Splash in lib/main.dart
+    (logo 80px, bar 120x4px, 24px apart) so the hand-over does not jump.
+  -->
+  <style>
+    :root { --bg: #F7F8FC; --track: #DDE2EE; --bar: #3248B8; --text: #171B26; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #10131C; --track: #2E3546; --bar: #9DB4FF; --text: #E6E9F2; }
+    }
+    html, body { height: 100%; margin: 0; background: var(--bg); }
+    #splash {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 24px;
+      background: var(--bg);
+    }
+    #splash img { width: 80px; height: 80px; }
+    #splash div {
+      width: 120px; height: 4px; border-radius: 4px; overflow: hidden;
+      background: var(--track);
+    }
+    #splash div::after {
+      content: ""; display: block; width: 40%; height: 100%;
+      border-radius: 4px; background: var(--bar);
+      animation: slide 1.4s ease-in-out infinite;
+    }
+    #splash p {
+      margin: 0; padding: 0 24px; max-width: 360px; text-align: center;
+      font: 15px/21px system-ui, sans-serif; color: var(--text);
+    }
+    #splash a { color: var(--bar); }
+    #splash.stuck div { display: none; }
+    @keyframes slide {
+      from { transform: translateX(-100%); }
+      to { transform: translateX(250%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #splash div::after { animation: none; }
+    }
+  </style>
 </head>
 <body>
+  <div id="splash" role="status" aria-label="Loading">
+    <img src="icons/Icon-192.png" alt="">
+    <div></div>
+    <noscript>
+      <style>#splash div { display: none; }</style>
+      <p>Torrent butler needs JavaScript. Turn it on for this page and reload.</p>
+    </noscript>
+  </div>
+  <script>
+    // The splash goes with the first frame. If that never comes because a file
+    // did not load, say so instead of loading forever. The app may still start
+    // under the message (a slow line), which then goes away with the splash.
+    (function () {
+      var splash = document.getElementById('splash');
+      var timer = setTimeout(function () {
+        stuck('This is taking longer than usual.');
+      }, 30000);
+
+      function stuck(text) {
+        if (splash.className) return;
+        clearTimeout(timer);
+        splash.className = 'stuck';
+        splash.removeAttribute('aria-label');
+        splash.setAttribute('role', 'alert');
+        var message = document.createElement('p');
+        var link = document.createElement('a');
+        link.href = '';
+        link.textContent = 'Reload the page';
+        link.onclick = function () { location.reload(); return false; };
+        message.append(text + ' ', link);
+        splash.appendChild(message);
+      }
+      // a script that fails to load only tells listeners that capture
+      function failed(event) {
+        if (event.type === 'error' && !(event.target instanceof HTMLScriptElement)) return;
+        stuck("The app couldn't be loaded. Is the server running?");
+      }
+      window.addEventListener('error', failed, true);
+      // the engine's own files (CanvasKit) fail as a rejected promise
+      window.addEventListener('unhandledrejection', failed);
+      window.addEventListener('flutter-first-frame', function () {
+        clearTimeout(timer);
+        window.removeEventListener('error', failed, true);
+        window.removeEventListener('unhandledrejection', failed);
+        splash.remove();
+      }, { once: true });
+    })();
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

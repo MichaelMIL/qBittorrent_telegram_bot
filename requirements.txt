@@ -1,5 +1,5 @@
 python-telegram-bot>=21.0
-qbittorrent-api>=2024.1.58
+qbittorrent-api>=2026.5.0   # before 2025.11 it can't log in to qBittorrent 5.2+
 python-dotenv>=1.0.0
 requests>=2.31
 # web app backend (qbit_web)

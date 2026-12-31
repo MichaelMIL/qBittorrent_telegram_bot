@@ -3,11 +3,9 @@
 __pycache__/
 *.pyc
 data/
-# the Flutter web bundle IS committed so `git pull` deploys it to hosts without
-# Flutter (the Ubuntu box); CanvasKit is loaded from Google's CDN, not shipped
-webapp/build/*
-!webapp/build/web/
-webapp/build/web/canvaskit/
+# the Flutter web bundle is built by CI and published as a release; hosts
+# without Flutter fetch it with `python update_web.py`
+webapp/build/
 webapp/.dart_tool/
 webapp/.flutter-plugins*
 webapp/*.iml
@@ -24,3 +22,4 @@ android/key.properties
 *.p12
 *.p8
 *.mobileprovision
+.claude/worktrees/

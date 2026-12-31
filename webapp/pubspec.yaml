@@ -4,7 +4,7 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.12.0
+  sdk: ^3.13.0
 
 dependencies:
   file_picker: ^10.0.0
@@ -14,6 +14,7 @@ dependencies:
     sdk: flutter
   http: ^1.2.0
   intl: any
+  material_ui: ^1.14.0
   shared_preferences: ^2.3.0
   url_launcher: ^6.3.0
 
@@ -26,4 +27,21 @@ flutter:
   uses-material-design: true
   assets:
     - assets/logo.png
+    # font licences, shipped with the fonts as the OFL asks
+    - assets/fonts/Heebo-OFL.txt
+    - assets/fonts/NotoSansMath-OFL.txt
+  fonts:
+    # Latin + Hebrew text, variable weight 100-900 (github.com/google/fonts)
+    - family: Heebo
+      fonts:
+        - asset: assets/fonts/Heebo-wght.ttf
+    # Same file under the engine's default family: without a bundled "Roboto"
+    # Flutter web downloads one from fonts.gstatic.com on every start.
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Heebo-wght.ttf
+    # Arrows, infinity, check mark: a 4 KB subset of Noto Sans Math
+    - family: AppSymbols
+      fonts:
+        - asset: assets/fonts/NotoSansMath-symbols.ttf
   generate: true
